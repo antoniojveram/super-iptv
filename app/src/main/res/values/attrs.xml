@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <declare-styleable name="RemoteImageView">
+        <attr name="rivMode" format="enum">
+            <enum name="logo" value="0" />
+            <enum name="poster" value="1" />
+            <enum name="backdrop" value="2" />
+            <enum name="cover" value="3" />
+        </attr>
+        <attr name="rivAspect" format="float" />
+        <attr name="rivRadius" format="dimension" />
+    </declare-styleable>
+</resources>

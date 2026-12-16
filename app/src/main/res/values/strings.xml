@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Super IPTV</string>
+    <string name="app_tagline">Tu televisión, sin esperas.</string>
+    <string name="onboarding_title">Tu televisión,\nsin esperas.</string>
+    <string name="onboarding_subtitle">Reproduce tus listas M3U y tu cuenta Xtream Codes en Android TV, TV Box y móvil. Nativa, ligera y pensada para mandos a distancia.</string>
+    <string name="onboarding_footer">Sin canales incluidos · Tú aportas tu lista o credenciales</string>
+</resources>

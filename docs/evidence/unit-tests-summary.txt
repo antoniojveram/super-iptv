@@ -1,0 +1,37 @@
+Super IPTV 1.0.0 — resumen de tests JVM (./gradlew testDebugUnitTest)
+Generado a partir de app/build/test-results/testDebugUnitTest/*.xml
+
+com.superiptv.app.M3uParserTest: 5 tests, 0 failures, 0 errors, 0 skipped, 0.512 s
+  - stableIdsSurviveReorderAndDisambiguateDuplicates (0.125 s)
+  - detectsVodEntriesAndSeparatesCategories (0.002 s)
+  - parsesHeaderEpgAttributesChannelsAndCategories (0.021 s)
+  - handlesMalformedAndEmptyLinesGracefully (0.005 s)
+  - parsesLargePlaylistQuickly (0.356 s)
+  [stdout] BENCH m3u_8000_channels_ms=303
+com.superiptv.app.RobolectricTvSmokeTest: 1 tests, 0 failures, 0 errors, 0 skipped, 66.887 s
+  - rendersTvShellWithNavigationRail (66.887 s)
+com.superiptv.app.RobolectricUiSmokeTest: 1 tests, 0 failures, 0 errors, 0 skipped, 18.27 s
+  - rendersAllMainScreens (18.27 s)
+com.superiptv.app.UrlUtilsTest: 5 tests, 0 failures, 0 errors, 0 skipped, 0.06 s
+  - normalizesUserEnteredServerUrls (0.054 s)
+  - liveSourcesPreferM3u8AndFallBackToTs (0.004 s)
+  - choosesBestXtreamFormat (0.0 s)
+  - buildsVodAndEpisodeUrls (0.001 s)
+  - buildsXtreamApiAndStreamUrlsWithEncoding (0.001 s)
+com.superiptv.app.XmltvParserTest: 4 tests, 0 failures, 0 errors, 0 skipped, 0.313 s
+  - parsesProgrammesAliasesAndTimezones (0.012 s)
+  - parsesGzipXmltv (0.011 s)
+  - parsesLargeGuideEfficiently (0.288 s)
+  - formattingHelpersWork (0.002 s)
+  [stdout] BENCH xmltv_6000_programmes_ms=272
+com.superiptv.app.XtreamParserTest: 4 tests, 0 failures, 0 errors, 0 skipped, 0.017 s
+  - parsesAuthAndRejectsInvalidLogin (0.011 s)
+  - parsesVodInfoPatch (0.001 s)
+  - parsesSeriesAndEpisodes (0.003 s)
+  - parsesCategoriesAndStreamsIncludingNullFields (0.002 s)
+
+TOTAL: 20 tests, 0 failures/errors, 0 skipped
+
+Estado de la release:
+  release/SuperIPTV-1.0.0.apk -> 2.826.871 bytes (file-size), 2.531.118 bytes (download-size)
+  Apk signature: v1=true, v2=true (apksigner verify)
