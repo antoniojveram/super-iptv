@@ -1,0 +1,71 @@
+# Evidencia: carga de paneles masivos (MEGAOTT) — Super IPTV 1.1.0
+
+Fecha: 16/12/2026 (UTC). Entorno: Linux x86_64, OpenJDK 17.0.21.1, Robolectric 4.14.1 (SQLite nativo), red del entorno de pruebas.
+
+## Panel real analizado
+
+Cuenta de prueba MEGAOTT (credenciales **no** incluidas en el repositorio; se pasan por variables de entorno):
+
+| Dato | Valor medido |
+|---|---|
+| Autenticación Xtream | `auth=1`, `status=Active`, trial 24 h, `max_connections=1`, formatos `m3u8, ts` |
+| `get_live_categories` / `get_vod_categories` / `get_series_categories` | 35 KB / 14 KB / 10 KB (gzip) |
+| `get_live_streams` | 8,15 MB JSON · **28.949** canales |
+| `get_vod_streams` | 51,8 MB JSON · **164.424** películas |
+| `get_series` | 52,5 MB JSON · **66.133** series |
+| `xmltv.php` | **81,3 MB** XMLTV |
+| `get.php?type=m3u_plus&output=mpegts` | **389.788.002 bytes (372 MiB)** · **1.483.921 entradas** · 740 grupos |
+
+Desglose del M3U: 28.965 URLs de directo, 164.424 de `/movie/` y **1.290.531 de `/series/`** (episodios con extensión `.mp4/.mkv`). Antes de 1.1.0, la app intentaba cargar todo en memoria: el parser M3U fallaba con `OutOfMemoryError` con 512 MB de heap y el parser Xtream VOD necesitaba ~405 MB solo para 164.424 películas (imposible en el heap de ~192 MB de una TV de 1 GB).
+
+## Resultado tras la optimización (1.1.0)
+
+Comando (los tests se omiten automáticamente si no hay variables de entorno):
+
+```bash
+SUPERIPTV_LIVE_XTREAM_URL=... SUPERIPTV_LIVE_USER=... SUPERIPTV_LIVE_PASS=... \
+  ./gradlew testDebugUnitTest --tests 'com.superiptv.app.LiveMegaPanelTest.xtreamMegaPanelImportsProgressively'
+
+SUPERIPTV_LIVE_M3U_FILE=/tmp/panel/m3u.m3u \
+  ./gradlew testDebugUnitTest --tests 'com.superiptv.app.LiveMegaPanelTest.m3uMegaPlaylistImportsProgressively'
+```
+
+### Xtream (red real, 112 MB de JSON descomprimido en 3 secciones)
+
+```text
+MEGA_XTREAM elapsed_ms=13789 first_data_ms=3210 notifications=3 live=28949 movies=164424 series=66133 db_bytes=88408064 state_note=Guía EPG omitida automáticamente por el tamaño del catálogo error=
+MEGA_BENCH pages live_page_ms=18 movie_page_ms=51 epg_page_ms=8
+```
+
+- **3,2 s** hasta que los canales en directo están disponibles en la base de datos y se notifica a la UI; la importación termina en **13,8 s**.
+- 3 notificaciones progresivas (directos → películas → fin) sin bloquear la interfaz.
+- Solo 88,4 MB de base de datos; EPG de 81 MB omitida automáticamente.
+- Primera página de 120 canales: 18 ms; primera página de 100 películas: 51 ms; now/next de la página: 8 ms.
+
+### M3U real (372 MiB, archivo capturado del panel)
+
+```text
+MEGA_M3U elapsed_ms=20541 first_data_ms=448 notifications=4 live=28965 movies=164425 series=0 db_bytes=63885312 status=28965 canales · 164425 películas · 1.290.531 episodios de series omitidos en M3U (usa Xtream para series) · Guía EPG omitida automáticamente por el tamaño del catálogo error=
+MEGA_BENCH pages live_page_ms=43 movie_page_ms=83 epg_page_ms=8
+```
+
+- Primeros canales disponibles en **0,45 s** (se publica el primer lote de 500 directos); importación completa en **20,5 s** con memoria plana.
+- Se omiten los 1.290.531 episodios de series del M3U (no se pueden agrupar fiablemente y añadirían >1M filas); para series se usa la misma cuenta vía Xtream, que las carga bajo demanda.
+- Base de datos resultante: 63,9 MB. EPG omitida automáticamente.
+
+### Paginación en la UI (Robolectric, 2.600 canales + 1.500 películas)
+
+```text
+PAGING_UI live_page1=120 live_after_scroll=240
+PAGING_UI movie_page1=100 movie_after_scroll=200
+PAGING_UI guide_header=Guía EPG · 18 h · primeros 300 canales
+```
+
+- Live TV carga 120 canales por página y añade la siguiente al hacer scroll.
+- Catálogo carga 100 pósters por página y añade la siguiente al hacer scroll.
+- La guía EPG limita a 300 filas y solo consulta la EPG de esos canales.
+
+## Notas
+
+- Tras las pruebas intensivas desde esta IP, el panel MEGAOTT empezó a reiniciar conexiones hacia este entorno; las pruebas con el panel real se completaron correctamente antes de eso (los datos anteriores son de esas ejecuciones). El test M3U usa el archivo completo descargado del panel para poder repetirse sin red.
+- `LiveMegaPanelTest` queda en el repositorio como test opcional (se omite en CI si no hay variables de entorno), sin credenciales embebidas.

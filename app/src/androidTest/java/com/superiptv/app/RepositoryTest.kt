@@ -6,6 +6,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.superiptv.app.core.CategoryKind
 import com.superiptv.app.core.M3uParser
 import com.superiptv.app.core.MediaKind
+import com.superiptv.app.core.ParsedCategory
+import com.superiptv.app.core.ParsedMedia
+import com.superiptv.app.core.ParsedPlaylist
 import com.superiptv.app.core.Provider
 import com.superiptv.app.core.ProviderType
 import com.superiptv.app.core.UrlUtils
@@ -159,7 +162,7 @@ class RepositoryTest {
         val cats = XtreamParser.parseCategories(JSONArray("""[{"category_id":"1","category_name":"General"},{"category_id":"5","category_name":"Cine"}]"""), CategoryKind.LIVE) +
             XtreamParser.parseCategories(JSONArray("""[{"category_id":"5","category_name":"Cine"}]"""), CategoryKind.VOD) +
             XtreamParser.parseCategories(JSONArray("""[{"category_id":"9","category_name":"Drama"}]"""), CategoryKind.SERIES)
-        val orphan = series[0].copy(remoteId = "88", name = "Serie Huérfana", categoryRemoteId = "does-not-exist")
+        val orphan = series[0].copy(remoteId = "88", name = "Serie Huérfana", categoryRemoteId = "99999")
         repo.replacePlaylist(pid, com.superiptv.app.core.ParsedPlaylist(cats, live + vod + series + orphan))
 
         assertEquals(2, repo.getLiveChannels(pid).size)
@@ -294,6 +297,109 @@ class RepositoryTest {
         assertTrue(repo.getLiveChannels(pid).isEmpty())
         assertNull(repo.getMediaById(ch.id))
         assertEquals(0, repo.getEpgCount(pid))
+    }
+
+    @Test
+    fun progressiveWriterPublishesBatchesAndPreservesFavoritesAcrossSyncs(): Unit = runBlocking {
+        val pid = addProvider(ProviderType.M3U_URL)
+        fun live(id: String, name: String) = ParsedMedia(
+            kind = MediaKind.LIVE, remoteId = id, streamId = id, categoryKind = CategoryKind.LIVE,
+            categoryRemoteId = "General", name = name, sortOrder = id.hashCode(),
+        )
+        // First sync
+        val w1 = repo.openPlaylistWriter(pid, 1001L)
+        w1.addCategories(listOf(ParsedCategory(CategoryKind.LIVE, "General", "General", 0)))
+        w1.writeBatch(listOf(live("a", "Canal A"), live("b", "Canal B")))
+        w1.finish()
+        w1.close()
+        val a = repo.getLiveChannels(pid).first { it.remoteId == "a" }
+        assertTrue(repo.toggleFavorite(a.id))
+
+        // Second sync is interrupted after writing a batch: previous rows must still be visible.
+        val w2 = repo.openPlaylistWriter(pid, 2002L)
+        w2.writeBatch(listOf(live("a", "Canal A renovado"), live("c", "Canal C")))
+        w2.close() // no finish(): simulates an interrupted progressive import
+        val mid = repo.getLiveChannels(pid)
+        assertEquals(setOf("Canal A renovado", "Canal B", "Canal C"), mid.map { it.name }.toSet())
+        val aMid = mid.first { it.remoteId == "a" }
+        assertEquals(a.id, aMid.id)
+        assertTrue("Favorite must survive update-in-place", aMid.favorite)
+
+        // Third sync completes and removes stale "b".
+        val w3 = repo.openPlaylistWriter(pid, 3003L)
+        w3.writeBatch(listOf(live("a", "Canal A"), live("c", "Canal C")))
+        w3.finish()
+        w3.close()
+        val final = repo.getLiveChannels(pid)
+        assertEquals(setOf("Canal A", "Canal C"), final.map { it.name }.toSet())
+        assertEquals(a.id, final.first { it.remoteId == "a" }.id)
+        assertTrue(final.first { it.remoteId == "a" }.favorite)
+    }
+
+    @Test
+    fun pagedQueriesAndBoundedEpgLookupsOnlyTouchRequestedWindow(): Unit = runBlocking {
+        val pid = addProvider(ProviderType.M3U_URL)
+        val media = ArrayList<ParsedMedia>()
+        for (i in 0 until 350) {
+            media.add(
+                ParsedMedia(
+                    kind = MediaKind.LIVE, remoteId = "live$i", streamId = "live$i", categoryKind = CategoryKind.LIVE,
+                    categoryRemoteId = "General", name = "Canal ${i.toString().padStart(3, '0')}",
+                    epgId = if (i < 6) "EPG$i" else "", sortOrder = i, channelNumber = i + 1,
+                )
+            )
+        }
+        for (i in 0 until 250) {
+            media.add(
+                ParsedMedia(
+                    kind = MediaKind.MOVIE, remoteId = "movie$i", streamId = "movie$i", categoryKind = CategoryKind.VOD,
+                    categoryRemoteId = "Cine", name = "Película ${i.toString().padStart(3, '0')}",
+                    streamExt = "mp4", sortOrder = i,
+                )
+            )
+        }
+        repo.replacePlaylist(pid, ParsedPlaylist(listOf(ParsedCategory(CategoryKind.LIVE, "General", "General", 0), ParsedCategory(CategoryKind.VOD, "Cine", "Cine", 0)), media))
+
+        val p1 = repo.getLiveChannels(pid, IptvRepository.SCOPE_ALL, limit = 120, offset = 0)
+        val p2 = repo.getLiveChannels(pid, IptvRepository.SCOPE_ALL, limit = 120, offset = 120)
+        val p3 = repo.getLiveChannels(pid, IptvRepository.SCOPE_ALL, limit = 120, offset = 240)
+        val p4 = repo.getLiveChannels(pid, IptvRepository.SCOPE_ALL, limit = 120, offset = 360)
+        assertEquals(120, p1.size)
+        assertEquals(120, p2.size)
+        assertEquals(110, p3.size)
+        assertTrue(p4.isEmpty())
+        assertEquals("Canal 000", p1.first().name)
+        assertEquals("Canal 120", p2.first().name)
+        assertEquals("Canal 240", p3.first().name)
+        assertEquals(350, (p1 + p2 + p3).map { it.id }.distinct().size)
+        assertEquals(100, repo.getCatalogItems(pid, MediaKind.MOVIE, null, limit = 100, offset = 0).size)
+        assertEquals(50, repo.getCatalogItems(pid, MediaKind.MOVIE, null, limit = 100, offset = 200).size)
+        assertEquals("Película 200", repo.getCatalogItems(pid, MediaKind.MOVIE, null, limit = 100, offset = 200).first().name)
+
+        // EPG for six channels; bounded lookup asks for all 350 channel epg ids at once.
+        val fmt = DateTimeFormatter.ofPattern("yyyyMMddHHmmss Z")
+        val now = OffsetDateTime.now(ZoneOffset.UTC)
+        val xml = buildString {
+            append("<tv>")
+            for (i in 0 until 6) {
+                append("""<channel id="epg$i"><display-name>EPG $i</display-name></channel>""")
+                append("""<programme start="${now.minusMinutes(10).format(fmt)}" stop="${now.plusMinutes(50).format(fmt)}" channel="epg$i"><title>Ahora $i</title></programme>""")
+                append("""<programme start="${now.plusMinutes(50).format(fmt)}" stop="${now.plusMinutes(110).format(fmt)}" channel="epg$i"><title>Después $i</title></programme>""")
+            }
+            append("</tv>")
+        }
+        repo.importEpg(pid, ByteArrayInputStream(xml.toByteArray()))
+        val allEpgIds = repo.getLiveChannels(pid, IptvRepository.SCOPE_ALL, limit = 350, offset = 0).map { it.epgId }
+        val nowMs = System.currentTimeMillis()
+        val nowNext = repo.getNowNextForEpgIds(pid, allEpgIds, nowMs)
+        assertEquals(6, nowNext.size)
+        assertEquals("Ahora 0", nowNext["EPG0"]?.now?.title)
+        assertEquals("Después 0", nowNext["EPG0"]?.next?.title)
+        assertTrue(repo.getNowNextForEpgIds(pid, listOf("EPG2"), nowMs).keys == setOf("EPG2"))
+        val window = repo.getProgramsForEpgIds(pid, allEpgIds, nowMs - 3600_000, nowMs + 7200_000)
+        assertEquals(6, window.size)
+        assertEquals(2, window["EPG5"]?.size)
+        assertTrue(repo.getProgramsForEpgIds(pid, emptyList(), nowMs, nowMs + 1000).isEmpty())
     }
 }
 

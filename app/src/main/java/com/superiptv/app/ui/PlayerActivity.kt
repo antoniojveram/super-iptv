@@ -276,7 +276,17 @@ class PlayerActivity : FragmentActivity() {
         provider = prov
         isVod = item.kind != MediaKind.LIVE
         if (!isVod) {
-            var list = withContext(Dispatchers.IO) { repo.getLiveChannels(prov.id, queueScope) }
+            // Huge panels can have 20k+ live channels. Loading all of them into the player queue
+            // would waste RAM and delay playback, so the queue is bounded and prefers the current
+            // category (its neighbours) when "Todos" is too large.
+            val scopeForQueue = if (queueScope == IptvRepository.SCOPE_ALL && prov.liveCount > QUEUE_SOFT_LIMIT) {
+                item.categoryId.takeIf { it > 0 } ?: IptvRepository.SCOPE_ALL
+            } else {
+                queueScope
+            }
+            var list = withContext(Dispatchers.IO) {
+                repo.getLiveChannels(prov.id, scopeForQueue, limit = QUEUE_SOFT_LIMIT, offset = 0)
+            }
             if (list.isEmpty()) list = listOf(item)
             if (list.none { it.id == item.id }) list = list + item
             queue = list
@@ -1239,5 +1249,6 @@ class PlayerActivity : FragmentActivity() {
         const val EXTRA_PROVIDER_ID = "provider_id"
         const val EXTRA_MEDIA_ID = "media_id"
         const val EXTRA_QUEUE_SCOPE = "queue_scope"
+        private const val QUEUE_SOFT_LIMIT = 1500
     }
 }

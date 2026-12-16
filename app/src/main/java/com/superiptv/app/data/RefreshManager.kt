@@ -3,13 +3,13 @@ package com.superiptv.app.data
 import android.content.Context
 import com.superiptv.app.core.CategoryKind
 import com.superiptv.app.core.Fmt
+import com.superiptv.app.core.JsonArrayStream
 import com.superiptv.app.core.M3uParser
 import com.superiptv.app.core.MediaItem
 import com.superiptv.app.core.MediaKind
 import com.superiptv.app.core.MediaMetaPatch
 import com.superiptv.app.core.ParsedCategory
 import com.superiptv.app.core.ParsedMedia
-import com.superiptv.app.core.ParsedPlaylist
 import com.superiptv.app.core.Provider
 import com.superiptv.app.core.ProviderType
 import com.superiptv.app.core.RefreshState
@@ -41,16 +41,25 @@ import java.io.InputStreamReader
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
 import javax.net.ssl.SSLException
 
 class HttpStatusException(val code: Int) : IOException("HTTP $code")
 
 /**
- * Downloads / refreshes playlists and EPG. Playlist refresh and EPG refresh are atomic per
- * provider, never block the UI and are exposed as [RefreshState]s.
+ * Downloads / refreshes playlists and EPG.
+ *
+ * Large panels (the MEGAOTT test account alone has ~260k Xtream items and a 372 MiB M3U with 1.48M
+ * entries) are imported progressively:
+ *  - Xtream JSON arrays are read one object at a time via [JsonArrayStream] (no JSONArray DOM).
+ *  - M3U playlists are parsed in streaming mode with [M3uParser.parseStreaming].
+ *  - Entries are persisted in small batches through [PlaylistWriter]; live channels become usable
+ *    while movies/series keep importing in the background.
+ *  - Automatic EPG is skipped for huge catalogues to keep the device responsive.
  */
 class RefreshManager(
     @Suppress("unused") private val context: Context,
@@ -63,6 +72,7 @@ class RefreshManager(
     private val _states = MutableStateFlow<Map<Long, RefreshState>>(emptyMap())
     val states: StateFlow<Map<Long, RefreshState>> = _states.asStateFlow()
     private val jobs = ConcurrentHashMap<Long, kotlinx.coroutines.Job>()
+    private val syncSequence = AtomicInteger(0)
 
     private data class Outcome(val message: String, val note: String = "")
 
@@ -78,6 +88,8 @@ class RefreshManager(
         updateState(providerId) { it.copy(active = true, stage = stage, error = "") }
     }
 
+    private fun newSyncId(): Long = System.currentTimeMillis() * 1000L + (syncSequence.getAndIncrement() % 1000)
+
     fun refresh(providerId: Long, includeEpg: Boolean = prefs.autoEpg) {
         if (jobs[providerId]?.isActive == true) return
         val job = scope.launch {
@@ -88,7 +100,11 @@ class RefreshManager(
                     ProviderType.XTREAM -> refreshXtream(provider, includeEpg)
                     ProviderType.M3U_URL, ProviderType.M3U_FILE -> refreshM3u(provider, includeEpg)
                 }
-                repo.finishRefresh(providerId, System.currentTimeMillis(), listOf(outcome.message, outcome.note).filter { it.isNotBlank() }.joinToString(" · "))
+                repo.finishRefresh(
+                    providerId,
+                    System.currentTimeMillis(),
+                    listOf(outcome.message, outcome.note).filter { it.isNotBlank() }.joinToString(" · ")
+                )
                 updateState(providerId) { it.copy(active = false, stage = "Listo", note = outcome.note, error = "") }
             } catch (ce: CancellationException) {
                 throw ce
@@ -130,124 +146,269 @@ class RefreshManager(
         val format = UrlUtils.chooseXtreamFormat(allowed)
         repo.updateProviderAuth(provider.id, auth, format, allowed.joinToString(","))
 
-        setStage(provider.id, "Cargando canales…")
-        val (cats, media) = coroutineScope {
-            val liveCatsD = async { getJsonArray(apiBase("get_live_categories"), provider) }
-            val liveD = async { getJsonArray(apiBase("get_live_streams"), provider) }
-            val vodCatsD = async { bestEffort({ getJsonArray(apiBase("get_vod_categories"), provider) }, JSONArray()) }
-            val vodD = async { bestEffort({ getJsonArray(apiBase("get_vod_streams"), provider) }, JSONArray()) }
-            val serCatsD = async { bestEffort({ getJsonArray(apiBase("get_series_categories"), provider) }, JSONArray()) }
-            val serD = async { bestEffort({ getJsonArray(apiBase("get_series"), provider) }, JSONArray()) }
-
-            val liveCats = liveCatsD.await()
-            val live = liveD.await()
-            val vodCats = vodCatsD.await()
-            val vod = vodD.await()
-            val serCats = serCatsD.await()
-            val series = serD.await()
-
-            val parsedCats = ArrayList<ParsedCategory>()
-            parsedCats += XtreamParser.parseCategories(liveCats, CategoryKind.LIVE)
-            parsedCats += XtreamParser.parseCategories(vodCats, CategoryKind.VOD)
-            parsedCats += XtreamParser.parseCategories(serCats, CategoryKind.SERIES)
-
-            val parsedMedia = ArrayList<ParsedMedia>(live.length() + vod.length() + series.length())
-            parsedMedia += XtreamParser.parseLiveStreams(live)
-            parsedMedia += XtreamParser.parseVodStreams(vod)
-            parsedMedia += XtreamParser.parseSeries(series)
-            parsedCats to parsedMedia
+        val warnings = ArrayList<String>()
+        var liveCount = 0
+        var movieCount = 0
+        var seriesCount = 0
+        var lastStageAt = 0L
+        fun stage(text: String, force: Boolean = false) {
+            val now = System.currentTimeMillis()
+            if (force || now - lastStageAt >= 500L) {
+                lastStageAt = now
+                setStage(provider.id, text)
+            }
         }
 
-        setStage(provider.id, "Guardando lista…")
-        repo.replacePlaylist(provider.id, ParsedPlaylist(cats, media))
+        val writer = repo.openPlaylistWriter(provider.id, newSyncId())
+        try {
+            // Categories are small (a few KB even on huge panels) and fetched in parallel.
+            stage("Cargando categorías…", true)
+            val categories: List<ParsedCategory> = coroutineScope {
+                val liveD = async { getJsonArray(apiBase("get_live_categories"), provider) }
+                val vodD = async { bestEffort({ getJsonArray(apiBase("get_vod_categories"), provider) }, JSONArray()) }
+                val serD = async { bestEffort({ getJsonArray(apiBase("get_series_categories"), provider) }, JSONArray()) }
+                val list = ArrayList<ParsedCategory>()
+                list += XtreamParser.parseCategories(liveD.await(), CategoryKind.LIVE)
+                list += XtreamParser.parseCategories(vodD.await(), CategoryKind.VOD)
+                list += XtreamParser.parseCategories(serD.await(), CategoryKind.SERIES)
+                list
+            }
+            writer.addCategories(categories)
 
-        val liveCount = media.count { it.kind == MediaKind.LIVE }
-        val movieCount = media.count { it.kind == MediaKind.MOVIE }
-        val seriesCount = media.count { it.kind == MediaKind.SERIES }
+            // 1) Live channels (strict; failure keeps the previous playlist).
+            stage("Cargando canales en directo…", true)
+            liveCount = importJsonStream(apiBase("get_live_streams"), provider, writer, { o, i -> XtreamParser.parseLiveStream(o, i) }) { c ->
+                stage("Cargando canales en directo… ${Fmt.formatCount(c)}")
+            }
+            if (liveCount > 0) onDataChanged()
+
+            // 2) Movies (best effort, streamed in batches so memory stays flat).
+            stage("Cargando películas…", true)
+            try {
+                importJsonStream(apiBase("get_vod_streams"), provider, writer, { o, i -> XtreamParser.parseVodStream(o, i) }) { c ->
+                    movieCount = c
+                    stage("Cargando películas… ${Fmt.formatCount(c)}")
+                }
+                if (movieCount > 0) onDataChanged()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                warnings.add("Películas: ${friendlyError(t)}")
+            }
+
+            // 3) Series (best effort, streamed in batches).
+            stage("Cargando series…", true)
+            try {
+                importJsonStream(apiBase("get_series"), provider, writer, { o, i -> XtreamParser.parseSeriesItem(o, i) }) { c ->
+                    seriesCount = c
+                    stage("Cargando series… ${Fmt.formatCount(c)}")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                warnings.add("Series: ${friendlyError(t)}")
+            }
+
+            writer.finish()
+        } finally {
+            writer.close()
+        }
+
+        val totalImported = liveCount + movieCount + seriesCount
         val summary = buildString {
             append(Fmt.plural(liveCount, "canal", "canales"))
             if (movieCount > 0) append(" · ${Fmt.plural(movieCount, "película", "películas")}")
             if (seriesCount > 0) append(" · ${Fmt.plural(seriesCount, "serie", "series")}")
         }
+        val epgNote = autoEpgNote(provider, includeEpg, totalImported)
+        val note = buildNote(epgNote, warnings)
+        return Outcome(summary, note)
+    }
 
-        var note = ""
-        if (includeEpg) {
-            setStage(provider.id, "Descargando guía EPG…")
-            note = try {
-                val count = fetchEpg(provider, overrideUrl = provider.epgUrl.ifBlank { null })
-                if (count > 0) "Guía EPG: ${Fmt.formatCount(count)} programas" else "La guía EPG no contiene programas"
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                "Guía EPG no disponible (${friendlyError(t)})"
+    /**
+     * Streams a top-level JSON array endpoint and writes parsed entries in batches of [BATCH_SIZE].
+     * Peak memory stays bounded by a single element plus the current batch.
+     */
+    private fun importJsonStream(
+        url: String,
+        provider: Provider,
+        writer: PlaylistWriter,
+        parse: (JSONObject, Int) -> ParsedMedia?,
+        onProgress: (Int) -> Unit,
+    ): Int {
+        val batch = ArrayList<ParsedMedia>(BATCH_SIZE)
+        var count = 0
+        var index = 0
+        fun flush() {
+            if (batch.isEmpty()) return
+            writer.writeBatch(batch)
+            count += batch.size
+            batch.clear()
+            onProgress(count)
+        }
+        val request = requestBuilder(url, provider).build()
+        client.newCall(request).execute().use { resp ->
+            ensureSuccessful(resp)
+            val body = resp.body ?: throw IOException("Respuesta vacía del servidor")
+            val reader = BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8), 64 * 1024)
+            reader.use {
+                JsonArrayStream.forEachObject(it) { obj ->
+                    val entry = parse(obj, index++)
+                    if (entry != null) {
+                        batch.add(entry)
+                        if (batch.size >= BATCH_SIZE) flush()
+                    }
+                }
             }
         }
-        return Outcome(summary, note)
+        flush()
+        return count
     }
 
     // ---------------------------------------------------------------- M3U
 
     private suspend fun refreshM3u(provider: Provider, includeEpg: Boolean): Outcome {
         setStage(provider.id, if (provider.type == ProviderType.M3U_FILE) "Leyendo archivo…" else "Descargando lista…")
-        val parsed: ParsedPlaylist = when (provider.type) {
-            ProviderType.M3U_FILE -> {
+        val parser = M3uParser()
+        val writer = repo.openPlaylistWriter(provider.id, newSyncId())
+        val batch = ArrayList<ParsedMedia>(BATCH_SIZE)
+        var totalEntries = 0
+        var liveCount = 0
+        var movieCount = 0
+        var skippedEpisodes = 0
+        var discoveredEpgUrl = ""
+        var firstPublishDone = false
+        var livePhaseDone = false
+        var moviePhasePublished = false
+        var lastStageAt = 0L
+
+        fun stage(text: String) {
+            val now = System.currentTimeMillis()
+            if (now - lastStageAt >= 500L) {
+                lastStageAt = now
+                setStage(provider.id, text)
+            }
+        }
+
+        fun flush() {
+            if (batch.isEmpty()) return
+            writer.writeBatch(batch)
+            for (m in batch) {
+                when (m.kind) {
+                    MediaKind.LIVE -> liveCount++
+                    MediaKind.MOVIE -> movieCount++
+                    else -> Unit
+                }
+            }
+            batch.clear()
+            // As soon as the first movie batch is committed, publish it so the Catalog tab can
+            // already be browsed while thousands of remaining movies keep streaming in.
+            if (!moviePhasePublished && movieCount > 0) {
+                moviePhasePublished = true
+                firstPublishDone = true
+                onDataChanged()
+            }
+        }
+
+        fun publishFirstIfNeeded() {
+            if (!firstPublishDone && (liveCount + movieCount) > 0) {
+                firstPublishDone = true
+                onDataChanged()
+            }
+        }
+
+        val onEntry: (ParsedMedia) -> Unit = { m ->
+            totalEntries++
+            if (m.kind == MediaKind.EPISODE) {
+                // M3U series episodes are not indexed individually (they would add 1M+ rows and
+                // cannot be grouped reliably); Xtream mode exposes series properly and lazily.
+                skippedEpisodes++
+            } else {
+                if (m.kind != MediaKind.LIVE && !livePhaseDone) {
+                    // End of the live block: commit remaining live channels and make the whole
+                    // live section visible while movies/series keep streaming in.
+                    flush()
+                    livePhaseDone = true
+                    val alreadyPublished = firstPublishDone
+                    publishFirstIfNeeded()
+                    if (alreadyPublished && (liveCount + movieCount) > 0) onDataChanged()
+                }
+                batch.add(m)
+                if (batch.size >= BATCH_SIZE) {
+                    flush()
+                    publishFirstIfNeeded()
+                    stage("Importando lista… ${Fmt.formatCount(totalEntries)} entradas")
+                }
+            }
+        }
+
+        try {
+            if (provider.type == ProviderType.M3U_FILE) {
                 val file = File(provider.url)
                 if (!file.exists() || !file.isFile) throw IOException("No se encuentra el archivo de la lista")
                 file.inputStream().use { input ->
                     BufferedReader(InputStreamReader(openMaybeGzip(input), Charsets.UTF_8), 64 * 1024).use { reader ->
-                        M3uParser().parse(reader)
+                        parser.parseStreaming(reader, onEntry) { discoveredEpgUrl = it }
                     }
                 }
-            }
-            else -> {
-                val url = provider.url
-                val request = requestBuilder(url, provider).build()
+            } else {
+                val request = requestBuilder(provider.url, provider).build()
                 client.newCall(request).execute().use { resp ->
                     ensureSuccessful(resp)
                     val body = resp.body ?: throw IOException("Respuesta vacía del servidor")
                     BufferedReader(InputStreamReader(openMaybeGzip(body.byteStream()), Charsets.UTF_8), 64 * 1024).use { reader ->
-                        M3uParser().parse(reader)
+                        parser.parseStreaming(reader, onEntry) { discoveredEpgUrl = it }
                     }
                 }
             }
+            flush()
+            if (totalEntries == 0) throw IOException("La lista M3U está vacía o no es válida")
+            if (discoveredEpgUrl.isNotBlank() && provider.epgUrl.isBlank()) {
+                repo.setDiscoveredEpgUrl(provider.id, discoveredEpgUrl)
+            }
+            writer.finish()
+        } finally {
+            writer.close()
         }
-        if (parsed.media.isEmpty()) throw IOException("La lista M3U está vacía o no es válida")
 
-        var effective = provider
-        if (parsed.epgUrl.isNotBlank() && provider.epgUrl.isBlank()) {
-            effective = provider.copy(epgUrl = parsed.epgUrl)
-            repo.setDiscoveredEpgUrl(provider.id, parsed.epgUrl)
-        }
-
-        setStage(provider.id, "Guardando lista…")
-        repo.replacePlaylist(provider.id, parsed)
-
-        val liveCount = parsed.media.count { it.kind == MediaKind.LIVE }
-        val movieCount = parsed.media.count { it.kind == MediaKind.MOVIE }
+        val imported = liveCount + movieCount
         val summary = buildString {
             append(Fmt.plural(liveCount, "canal", "canales"))
             if (movieCount > 0) append(" · ${Fmt.plural(movieCount, "película", "películas")}")
-        }
-
-        var note = ""
-        if (includeEpg) {
-            val epgUrl = UrlUtils.buildXmltvUrl(effective)
-            if (!epgUrl.isNullOrBlank()) {
-                setStage(provider.id, "Descargando guía EPG…")
-                note = try {
-                    val count = fetchEpg(effective, overrideUrl = epgUrl)
-                    if (count > 0) "Guía EPG: ${Fmt.formatCount(count)} programas" else "La guía EPG no contiene programas"
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    "Guía EPG no disponible (${friendlyError(t)})"
-                }
+            if (skippedEpisodes > 0) {
+                append(" · ${Fmt.formatCount(skippedEpisodes)} episodios de series omitidos en M3U (usa Xtream para series)")
             }
         }
-        return Outcome(summary, note)
+        val effective = if (provider.epgUrl.isBlank() && discoveredEpgUrl.isNotBlank()) {
+            provider.copy(epgUrl = discoveredEpgUrl)
+        } else provider
+        val epgNote = autoEpgNote(effective, includeEpg, imported)
+        return Outcome(summary, epgNote)
     }
 
     // ---------------------------------------------------------------- EPG / on-demand details
+
+    private suspend fun autoEpgNote(provider: Provider, includeEpg: Boolean, importedCount: Int): String {
+        if (!includeEpg) return ""
+        if (importedCount > MAX_AUTO_EPG_MEDIA) {
+            // A mega panel can have 80+ MB of XMLTV and thousands of channels; importing it
+            // automatically would keep the TV busy for minutes and bloat its storage.
+            return "Guía EPG omitida automáticamente por el tamaño del catálogo"
+        }
+        val epgUrl = UrlUtils.buildXmltvUrl(provider) ?: return ""
+        setStage(provider.id, "Descargando guía EPG…")
+        return try {
+            val count = fetchEpg(provider, epgUrl)
+            if (count > 0) "Guía EPG: ${Fmt.formatCount(count)} programas" else "La guía EPG no contiene programas"
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            "Guía EPG no disponible (${friendlyError(t)})"
+        }
+    }
+
+    private fun buildNote(first: String, warnings: List<String>): String =
+        (listOf(first) + warnings).filter { it.isNotBlank() }.joinToString(" · ")
 
     /** Downloads and imports the XMLTV guide. Returns the programme count. */
     private suspend fun fetchEpg(provider: Provider, overrideUrl: String?): Int {
@@ -389,6 +550,8 @@ class RefreshManager(
 
     companion object {
         private const val MAX_TEXT_BYTES = 100 * 1024 * 1024
+        private const val BATCH_SIZE = 500
+        private const val MAX_AUTO_EPG_MEDIA = 12_000
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
@@ -420,6 +583,7 @@ class RefreshManager(
             is SocketTimeoutException -> "Tiempo de conexión agotado. Comprueba tu conexión."
             is ConnectException -> "No se pudo conectar con el servidor."
             is SSLException -> "Error de certificado SSL del servidor."
+            is OutOfMemoryError -> "Memoria insuficiente para procesar la lista."
             is IOException -> t.message?.takeIf { it.isNotBlank() } ?: "Error de red"
             else -> t.message?.takeIf { it.isNotBlank() } ?: "Error inesperado"
         }

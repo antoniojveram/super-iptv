@@ -3,6 +3,7 @@ package com.superiptv.app
 import com.superiptv.app.core.CategoryKind
 import com.superiptv.app.core.MediaKind
 import com.superiptv.app.core.XtreamParser
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -108,6 +109,22 @@ class XtreamParserTest {
         assertEquals(1800, ep3.durationSec)
         assertEquals("ep2", ep3.plot)
         assertEquals("mkv", ep3.streamExt)
+    }
+
+    @Test
+    fun singleObjectParsersMatchArrayParsers() {
+        val liveArr = JSONArray("""[{"num":1,"name":"La 1","stream_id":101,"epg_channel_id":"la1.es","category_id":"1"}]""")
+        val live = XtreamParser.parseLiveStream(liveArr.getJSONObject(0), 0)!!
+        assertEquals(XtreamParser.parseLiveStreams(liveArr)[0], live)
+
+        val vodArr = JSONArray("""[{"name":"Matrix","stream_id":55,"category_id":"5","container_extension":"mkv","rating":"8.7"}]""")
+        val vod = XtreamParser.parseVodStream(vodArr.getJSONObject(0), 0)!!
+        assertEquals(XtreamParser.parseVodStreams(vodArr)[0], vod)
+
+        val serArr = JSONArray("""[{"name":"The Bear","series_id":77,"cover":"http://c.jpg","category_id":"9","plot":"Cocina"}]""")
+        val ser = XtreamParser.parseSeriesItem(serArr.getJSONObject(0), 0)!!
+        assertEquals(XtreamParser.parseSeries(serArr)[0], ser)
+        assertEquals(null, XtreamParser.parseLiveStream(JSONObject("""{"name":"sin id"}"""), 0))
     }
 
     @Test

@@ -1,22 +1,9 @@
 # Extracto de logcat capturado durante la ejecución de PlayerInstrumentationTest (emulador API 34, TCG)
-12-16 12:53:31.071  5091  5112 I TestRunner: run started: 1 tests
-12-16 12:53:31.152  5091  5112 I TestRunner: started: liveHlsAndTsFallbackReachReady(com.superiptv.app.PlayerInstrumentationTest)
-12-16 12:54:36.683  5091  5091 V ActivityScenario: Update currentActivityStage to CREATED, currentActivity=com.superiptv.app.ui.PlayerActivity@aedfc3b
-12-16 12:54:36.862  5091  5091 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=com.superiptv.app.ui.PlayerActivity@aedfc3b
-12-16 12:55:09.986  5091  5112 I System.out: PLAYER_E2E hls_state=Reproduciendo: La 1
-12-16 12:55:12.566  5091  5091 V ActivityScenario: Update currentActivityStage to PAUSED, currentActivity=com.superiptv.app.ui.PlayerActivity@aedfc3b
-12-16 12:55:47.046  5091  5147 E ExoPlayerImplInternal: Playback error
-12-16 12:55:47.046  5091  5147 E ExoPlayerImplInternal:   androidx.media3.exoplayer.ExoPlaybackException: Unexpected runtime error
-12-16 12:55:47.046  5091  5147 E ExoPlayerImplInternal:   Caused by: java.lang.IllegalStateException: setSurface() is valid only at Executing states; currently at Released state
-12-16 12:55:59.187  5091  5091 V ActivityScenario: Update currentActivityStage to DESTROYED, currentActivity=null
-12-16 12:56:11.139  5091  5091 V ActivityScenario: Update currentActivityStage to CREATED, currentActivity=com.superiptv.app.ui.PlayerActivity@6d0439f
-12-16 12:56:11.408  5091  5091 V ActivityScenario: Update currentActivityStage to RESUMED, currentActivity=com.superiptv.app.ui.PlayerActivity@6d0439f
-12-16 12:56:18.624  5091  5249 E ExoPlayerImplInternal: Playback error
-12-16 12:56:18.624  5091  5249 E ExoPlayerImplInternal:   androidx.media3.exoplayer.ExoPlaybackException: Source error (HTTP 404 en 102.m3u8 → fallback a 102.ts)
-12-16 12:56:33.926  5091  5112 I System.out: PLAYER_E2E ts_fallback_state=Reproduciendo: La 2
-12-16 12:57:00.895  5091  5112 I TestRunner: finished: liveHlsAndTsFallbackReachReady(com.superiptv.app.PlayerInstrumentationTest)
-12-16 12:57:01.090  5091  5112 I TestRunner: run finished: 1 tests, 0 failed, 0 ignored
-
-# Nota: el buffer de logcat del emulador se desbordó durante las pruebas posteriores; este extracto se
-# recogió durante la ejecución. El log completo de am instrument está en instrumentation-player.log
-# y las peticiones HTTP recibidas por el backend demo en player-mock-server-requests.log.
+# Ejecución 1.1.0: 17/12/2026 00:01–00:05 UTC; 1 test, 0 fallos.
+12-17 00:01:49.530  3277  3333 I TestRunner: run started: 1 tests
+12-17 00:01:49.559  3277  3333 I TestRunner: started: liveHlsAndTsFallbackReachReady(com.superiptv.app.PlayerInstrumentationTest)
+12-17 00:03:21.998  3277  3333 I System.out: PLAYER_E2E hls_state=Reproduciendo: La 1
+12-17 00:04:33.111  3277  3627 E ExoPlayerImplInternal:   Caused by: androidx.media3.datasource.HttpDataSource$InvalidResponseCodeException: Response code: 404
+12-17 00:04:49.065  3277  3333 I System.out: PLAYER_E2E ts_fallback_state=Reproduciendo: La 2
+12-17 00:05:08.759  3277  3333 I TestRunner: finished: liveHlsAndTsFallbackReachReady(com.superiptv.app.PlayerInstrumentationTest)
+12-17 00:05:08.822  3277  3333 I TestRunner: run finished: 1 tests, 0 failed, 0 ignored

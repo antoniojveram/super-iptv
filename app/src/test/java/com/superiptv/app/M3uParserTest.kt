@@ -104,6 +104,53 @@ class M3uParserTest {
     }
 
     @Test
+    fun classifiesSeriesEpisodesMoviesAndLiveByPath() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="la1" group-title="General",La 1
+            http://panel.example/user/pass/1474191
+            #EXTINF:-1 group-title="Cine",Matrix
+            http://panel.example/movie/user/pass/55.mkv
+            #EXTINF:-1 group-title="Cine",Pelicula sin extension
+            http://panel.example/movie/user/pass/56
+            #EXTINF:-1 group-title="Series",The Bear S01 E01
+            http://panel.example/series/user/pass/901.mp4
+        """.trimIndent()
+        val result = parse(m3u)
+        assertEquals(MediaKind.LIVE, result.media[0].kind)
+        assertEquals(CategoryKind.LIVE, result.media[0].categoryKind)
+        assertEquals(MediaKind.MOVIE, result.media[1].kind)
+        assertEquals(MediaKind.MOVIE, result.media[2].kind)
+        assertEquals(MediaKind.EPISODE, result.media[3].kind)
+        assertEquals(CategoryKind.SERIES, result.media[3].categoryKind)
+        assertEquals(1, result.media[0].channelNumber)
+        assertEquals(0, result.media[1].channelNumber)
+    }
+
+    @Test
+    fun streamingParserEmitsEntriesIncrementallyWithoutRetainingThem() {
+        val m3u = buildString {
+            append("#EXTM3U url-tvg=\"http://epg.example/guide.xml\"\n")
+            for (i in 1..1200) {
+                append("#EXTINF:-1 tvg-id=\"c$i\" group-title=\"G${i % 3}\",Canal $i\n")
+                append("http://stream.example/live/$i.m3u8\n")
+            }
+        }
+        val emitted = ArrayList<String>()
+        var epg = ""
+        val count = M3uParser().parseStreaming(
+            java.io.BufferedReader(java.io.StringReader(m3u)),
+            onEntry = { emitted.add(it.name) },
+            onEpgUrl = { epg = it },
+        )
+        assertEquals(1200, count)
+        assertEquals(1200, emitted.size)
+        assertEquals("http://epg.example/guide.xml", epg)
+        assertEquals("Canal 1", emitted.first())
+        assertEquals("Canal 1200", emitted.last())
+    }
+
+    @Test
     fun handlesMalformedAndEmptyLinesGracefully() {
         val m3u = "\uFEFF#EXTM3U\n\n#EXTINF:0,No URL\n#EXTINF:-1,Solo nombre\n#comentario\n"
         val result = parse(m3u)

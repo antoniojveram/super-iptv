@@ -13,7 +13,18 @@ Super IPTV prioriza **rendimiento**, **fiabilidad de reproducción**, **mando a 
 - [x] Cifrado de credenciales con Android Keystore
 - [x] Backend demo local, pruebas JVM/instrumentadas y documentación
 
-## v1.1 — Próximo objetivo (fiabilidad y experiencia de TV)
+## v1.1 — Publicada (2026-12-16): rendimiento para paneles masivos
+
+- [x] Importación Xtream en streaming objeto a objeto (`JsonArrayStream`), sin DOM ni listas de 160k objetos
+- [x] Importación M3U en streaming entrada a entrada (`M3uParser.parseStreaming`)
+- [x] Persistencia por lotes de 500 filas (`PlaylistWriter`) con IDs/favoritos preservados y limpieza solo al finalizar
+- [x] Publicación progresiva en la UI (directos → películas → series) con etapa y contador de entradas
+- [x] Paginación en Live TV (120) y Catálogo (100); guía EPG limitada a 300 filas y consultas EPG acotadas
+- [x] Omisión automática de EPG masiva (> 12.000 elementos) y de episodios de series en M3U
+- [x] Cola del reproductor acotada a 1.500 canales
+- [x] Verificado con MEGAOTT real: 28.949 canales / 164.424 películas / 66.133 series en ~14 s y M3U de 372 MiB / 1,48 M entradas en ~21 s
+
+## v1.2 — Próximo objetivo (fiabilidad y experiencia de TV)
 
 - [ ] **Probarlo en hardware real** (Haier H32K702FG de 1 GB y Xiaomi TV Box) y publicar métricas de arranque/RAM/FPS
 - [ ] **Recordatorios y avisos de EPG** (“Avisar cuando empiece”)
@@ -23,7 +34,7 @@ Super IPTV prioriza **rendimiento**, **fiabilidad de reproducción**, **mando a 
 - [ ] **Mejoras de accesibilidad**: descripciones TalkBack, tamaños de texto y contraste
 - [ ] **Diagnóstico de reproducción** en Ajustes (último error, codec, bitrate, resolución)
 
-## v1.2 — Funciones avanzadas de IPTV
+## v1.3 — Funciones avanzadas de IPTV
 
 - [ ] **Catch-up / archivo Xtream** (`tv_archive`) desde la guía EPG
 - [ ] **Timeshift** en directo cuando el proveedor lo permita

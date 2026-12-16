@@ -95,6 +95,15 @@ class ChannelAdapter(
         if (items.isNotEmpty()) notifyItemRangeChanged(0, items.size, PAYLOAD_PROGRAMS)
     }
 
+    /** Appends a page of channels without rebinding the ones already on screen. */
+    fun append(more: List<MediaItem>, mergedPrograms: Map<String, EpgNowNext>) {
+        if (more.isEmpty()) return
+        val start = items.size
+        items.addAll(more)
+        programs = mergedPrograms
+        notifyItemRangeInserted(start, more.size)
+    }
+
     fun updateFavorite(mediaId: Long, favorite: Boolean) {
         val idx = items.indexOfFirst { it.id == mediaId }
         if (idx < 0) return
@@ -182,6 +191,14 @@ class PosterAdapter(private val onClick: (MediaItem) -> Unit) :
         items.addAll(newItems)
         @Suppress("NotifyDataSetChanged")
         notifyDataSetChanged()
+    }
+
+    /** Appends a page of posters while keeping existing rows untouched. */
+    fun append(more: List<MediaItem>) {
+        if (more.isEmpty()) return
+        val start = items.size
+        items.addAll(more)
+        notifyItemRangeInserted(start, more.size)
     }
 
     override fun getItemCount(): Int = items.size

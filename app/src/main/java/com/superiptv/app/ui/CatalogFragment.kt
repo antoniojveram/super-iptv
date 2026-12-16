@@ -20,7 +20,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Movies & series catalog from Xtream providers (or VOD entries found in M3U files). */
+/**
+ * Movies & series catalog with progressive loading. Only the first [PAGE_SIZE] posters are kept
+ * in memory; subsequent pages are queried from SQLite as the user scrolls, so a 160k+ movie
+ * catalogue remains browsable on low-RAM devices.
+ */
 class CatalogFragment : Fragment(R.layout.fragment_catalog) {
 
     private lateinit var posterGrid: RecyclerView
@@ -35,6 +39,9 @@ class CatalogFragment : Fragment(R.layout.fragment_catalog) {
     private var kind: MediaKind = MediaKind.MOVIE
     private var selectedCategory = -1L
     private var loadJob: Job? = null
+    private var pageJob: Job? = null
+    private var hasMore = false
+    private var loadingMore = false
     private var autoFocused = false
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -51,6 +58,15 @@ class CatalogFragment : Fragment(R.layout.fragment_catalog) {
         posterGrid.itemAnimator = null
         posterGrid.setItemViewCacheSize(20)
         posterGrid.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateSpanCount() }
+        posterGrid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0 || !hasMore || loadingMore) return
+                val lm = rv.layoutManager as? GridLayoutManager ?: return
+                if (posterAdapter.itemCount > 0 && lm.findLastVisibleItemPosition() >= posterAdapter.itemCount - 12) {
+                    loadNextPage()
+                }
+            }
+        })
 
         categoryAdapter = CategoryAdapter { newId ->
             if (newId != selectedCategory) {
@@ -93,23 +109,24 @@ class CatalogFragment : Fragment(R.layout.fragment_catalog) {
         val pid = AppGraph.activeProviderId.value
         if (pid == 0L) return
         var forceReset = resetKind
-        if (pid != providerId) {
+        val providerChanged = pid != providerId
+        if (providerChanged) {
             providerId = pid
             selectedCategory = -1L
             forceReset = true
             autoFocused = false
         }
         loadJob?.cancel()
+        pageJob?.cancel()
+        loadingMore = false
         loadJob = viewLifecycleOwner.lifecycleScope.launch {
-            state.loading("Cargando catálogo…")
+            if (providerChanged || posterAdapter.itemCount == 0) state.loading("Cargando catálogo…")
             val pidNow = providerId
             val provider = withContext(Dispatchers.IO) { AppGraph.repo.getProvider(pidNow) } ?: return@launch
             if (forceReset) {
-                val movieCount = provider.movieCount
-                val seriesCount = provider.seriesCount
                 kind = when {
-                    movieCount > 0 -> MediaKind.MOVIE
-                    seriesCount > 0 -> MediaKind.SERIES
+                    provider.movieCount > 0 -> MediaKind.MOVIE
+                    provider.seriesCount > 0 -> MediaKind.SERIES
                     else -> MediaKind.MOVIE
                 }
                 updateTabs()
@@ -121,13 +138,17 @@ class CatalogFragment : Fragment(R.layout.fragment_catalog) {
             val chips = ArrayList<ChipItem>(cats.size + 1)
             chips.add(ChipItem(-1L, "Todas · ${Fmt.formatCount(totalForKind)}"))
             for (c in cats) chips.add(ChipItem(c.id, "${c.name} · ${Fmt.formatCount(c.count)}"))
-            val items = withContext(Dispatchers.IO) {
-                AppGraph.repo.getCatalogItems(pidNow, kind, if (selectedCategory > 0) selectedCategory else null)
+            val firstPage = withContext(Dispatchers.IO) {
+                AppGraph.repo.getCatalogItems(
+                    pidNow, kind, if (selectedCategory > 0) selectedCategory else null,
+                    limit = PAGE_SIZE, offset = 0,
+                )
             }
             if (providerId != pidNow) return@launch
             categoryAdapter.submit(chips, selectedCategory)
-            posterAdapter.submit(items)
-            if (items.isEmpty()) {
+            posterAdapter.submit(firstPage)
+            hasMore = firstPage.size == PAGE_SIZE
+            if (firstPage.isEmpty()) {
                 showEmpty(provider)
             } else {
                 state.hide()
@@ -140,18 +161,25 @@ class CatalogFragment : Fragment(R.layout.fragment_catalog) {
     private fun loadItems(showLoading: Boolean) {
         val pid = providerId
         if (pid == 0L) return
+        val kindNow = kind
+        val catNow = selectedCategory
         loadJob?.cancel()
+        pageJob?.cancel()
+        loadingMore = false
         loadJob = viewLifecycleOwner.lifecycleScope.launch {
             if (showLoading) state.loading("Cargando…")
-            val items = withContext(Dispatchers.IO) {
-                AppGraph.repo.getCatalogItems(pid, kind, if (selectedCategory > 0) selectedCategory else null)
+            val firstPage = withContext(Dispatchers.IO) {
+                AppGraph.repo.getCatalogItems(
+                    pid, kindNow, if (catNow > 0) catNow else null, limit = PAGE_SIZE, offset = 0,
+                )
             }
-            if (providerId != pid) return@launch
-            posterAdapter.submit(items)
-            if (items.isEmpty()) {
+            if (providerId != pid || kind != kindNow || selectedCategory != catNow) return@launch
+            posterAdapter.submit(firstPage)
+            hasMore = firstPage.size == PAGE_SIZE
+            if (firstPage.isEmpty()) {
                 state.message(
-                    if (kind == MediaKind.MOVIE) R.drawable.ic_movie else R.drawable.ic_series,
-                    if (kind == MediaKind.MOVIE) "Sin películas en esta categoría" else "Sin series en esta categoría",
+                    if (kindNow == MediaKind.MOVIE) R.drawable.ic_movie else R.drawable.ic_series,
+                    if (kindNow == MediaKind.MOVIE) "Sin películas en esta categoría" else "Sin series en esta categoría",
                     "Prueba con otra categoría o con «Todas»."
                 )
             } else {
@@ -161,13 +189,46 @@ class CatalogFragment : Fragment(R.layout.fragment_catalog) {
         }
     }
 
+    private fun loadNextPage() {
+        if (loadingMore || !hasMore) return
+        val pid = providerId
+        val kindNow = kind
+        val catNow = selectedCategory
+        if (pid == 0L) return
+        loadingMore = true
+        val offset = posterAdapter.itemCount
+        pageJob = viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val page = withContext(Dispatchers.IO) {
+                    AppGraph.repo.getCatalogItems(
+                        pid, kindNow, if (catNow > 0) catNow else null, limit = PAGE_SIZE, offset = offset,
+                    )
+                }
+                if (providerId != pid || kind != kindNow || selectedCategory != catNow) return@launch
+                if (page.isEmpty()) {
+                    hasMore = false
+                    return@launch
+                }
+                posterAdapter.append(page)
+                hasMore = page.size == PAGE_SIZE
+            } finally {
+                loadingMore = false
+            }
+        }
+    }
+
     private fun showEmpty(provider: Provider) {
         val hasAnyCatalog = provider.movieCount > 0 || provider.seriesCount > 0
         if (!hasAnyCatalog) {
-            state.message(
-                R.drawable.ic_movie, "Catálogo no disponible",
-                "Esta lista no incluye películas ni series. Los canales en directo están en la pestaña Televisión."
-            )
+            val refresh = AppGraph.refreshManager.states.value[providerId]
+            if (refresh?.active == true) {
+                state.loading(refresh.stage.ifBlank { "Actualizando lista…" })
+            } else {
+                state.message(
+                    R.drawable.ic_movie, "Catálogo no disponible",
+                    "Esta lista no incluye películas ni series. Los canales en directo están en la pestaña Televisión."
+                )
+            }
         } else if (kind == MediaKind.MOVIE) {
             state.message(R.drawable.ic_movie, "No hay películas", "Esta lista no tiene películas en este momento.")
         } else {
@@ -191,5 +252,9 @@ class CatalogFragment : Fragment(R.layout.fragment_catalog) {
                 .putExtra(MediaDetailActivity.EXTRA_MEDIA_ID, item.id)
                 .putExtra(MediaDetailActivity.EXTRA_PROVIDER_ID, item.providerId)
         )
+    }
+
+    companion object {
+        private const val PAGE_SIZE = 100
     }
 }

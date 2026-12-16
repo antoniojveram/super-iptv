@@ -1,37 +1,59 @@
-Super IPTV 1.0.0 — resumen de tests JVM (./gradlew testDebugUnitTest)
+Super IPTV 1.1.0 — resumen de tests JVM (./gradlew testDebugUnitTest)
 Generado a partir de app/build/test-results/testDebugUnitTest/*.xml
 
-com.superiptv.app.M3uParserTest: 5 tests, 0 failures, 0 errors, 0 skipped, 0.512 s
-  - stableIdsSurviveReorderAndDisambiguateDuplicates (0.125 s)
-  - detectsVodEntriesAndSeparatesCategories (0.002 s)
-  - parsesHeaderEpgAttributesChannelsAndCategories (0.021 s)
-  - handlesMalformedAndEmptyLinesGracefully (0.005 s)
-  - parsesLargePlaylistQuickly (0.356 s)
-  [stdout] BENCH m3u_8000_channels_ms=303
-com.superiptv.app.RobolectricTvSmokeTest: 1 tests, 0 failures, 0 errors, 0 skipped, 66.887 s
-  - rendersTvShellWithNavigationRail (66.887 s)
-com.superiptv.app.RobolectricUiSmokeTest: 1 tests, 0 failures, 0 errors, 0 skipped, 18.27 s
-  - rendersAllMainScreens (18.27 s)
-com.superiptv.app.UrlUtilsTest: 5 tests, 0 failures, 0 errors, 0 skipped, 0.06 s
-  - normalizesUserEnteredServerUrls (0.054 s)
-  - liveSourcesPreferM3u8AndFallBackToTs (0.004 s)
-  - choosesBestXtreamFormat (0.0 s)
-  - buildsVodAndEpisodeUrls (0.001 s)
-  - buildsXtreamApiAndStreamUrlsWithEncoding (0.001 s)
-com.superiptv.app.XmltvParserTest: 4 tests, 0 failures, 0 errors, 0 skipped, 0.313 s
-  - parsesProgrammesAliasesAndTimezones (0.012 s)
-  - parsesGzipXmltv (0.011 s)
-  - parsesLargeGuideEfficiently (0.288 s)
-  - formattingHelpersWork (0.002 s)
-  [stdout] BENCH xmltv_6000_programmes_ms=272
-com.superiptv.app.XtreamParserTest: 4 tests, 0 failures, 0 errors, 0 skipped, 0.017 s
-  - parsesAuthAndRejectsInvalidLogin (0.011 s)
-  - parsesVodInfoPatch (0.001 s)
-  - parsesSeriesAndEpisodes (0.003 s)
-  - parsesCategoriesAndStreamsIncludingNullFields (0.002 s)
+com.superiptv.app.JsonArrayStreamTest: 5 tests, 0 failures, 0 errors, 0 skipped, 0.363 s
+  - streamsTwentyThousandObjectsAndPrintsBenchmark (0.313 s) [ok]
+  - rejectsTruncatedOrMalformedArrays (0.008 s) [ok]
+  - reportsServerJsonErrorMessage (0.015 s) [ok]
+  - streamsObjectsWithoutBuildingADom (0.023 s) [ok]
+  - handlesEmptyArrayWhitespaceAndBom (0.001 s) [ok]
+  [stdout] BENCH json_array_stream_20000_objects_ms=227
 
-TOTAL: 20 tests, 0 failures/errors, 0 skipped
+com.superiptv.app.LiveMegaPanelTest: 2 tests, 0 failures, 0 errors, 2 skipped, 4.01 s
+  - m3uMegaPlaylistImportsProgressively (3.949 s) [SKIPPED]
+  - xtreamMegaPanelImportsProgressively (0.061 s) [SKIPPED]
 
-Estado de la release:
-  release/SuperIPTV-1.0.0.apk -> 2.826.871 bytes (file-size), 2.531.118 bytes (download-size)
-  Apk signature: v1=true, v2=true (apksigner verify)
+com.superiptv.app.M3uParserTest: 7 tests, 0 failures, 0 errors, 0 skipped, 0.348 s
+  - stableIdsSurviveReorderAndDisambiguateDuplicates (0.034 s) [ok]
+  - detectsVodEntriesAndSeparatesCategories (0.0 s) [ok]
+  - parsesHeaderEpgAttributesChannelsAndCategories (0.005 s) [ok]
+  - streamingParserEmitsEntriesIncrementallyWithoutRetainingThem (0.095 s) [ok]
+  - handlesMalformedAndEmptyLinesGracefully (0.001 s) [ok]
+  - classifiesSeriesEpisodesMoviesAndLiveByPath (0.001 s) [ok]
+  - parsesLargePlaylistQuickly (0.207 s) [ok]
+  [stdout] BENCH m3u_8000_channels_ms=186
+
+com.superiptv.app.RobolectricPagingTest: 1 tests, 0 failures, 0 errors, 0 skipped, 14.631 s
+  - liveCatalogAndGuideUseProgressivePages (14.631 s) [ok]
+  [stdout] PAGING_UI live_page1=120 live_after_scroll=240
+  [stdout] PAGING_UI movie_page1=100 movie_after_scroll=200
+  [stdout] PAGING_UI guide_header=Guía EPG · 18 h · primeros 300 canales
+
+com.superiptv.app.RobolectricTvSmokeTest: 1 tests, 0 failures, 0 errors, 0 skipped, 10.162 s
+  - rendersTvShellWithNavigationRail (10.162 s) [ok]
+
+com.superiptv.app.RobolectricUiSmokeTest: 1 tests, 0 failures, 0 errors, 0 skipped, 14.181 s
+  - rendersAllMainScreens (14.181 s) [ok]
+
+com.superiptv.app.UrlUtilsTest: 5 tests, 0 failures, 0 errors, 0 skipped, 0.029 s
+  - normalizesUserEnteredServerUrls (0.021 s) [ok]
+  - liveSourcesPreferM3u8AndFallBackToTs (0.003 s) [ok]
+  - choosesBestXtreamFormat (0.0 s) [ok]
+  - buildsVodAndEpisodeUrls (0.0 s) [ok]
+  - buildsXtreamApiAndStreamUrlsWithEncoding (0.001 s) [ok]
+
+com.superiptv.app.XmltvParserTest: 4 tests, 0 failures, 0 errors, 0 skipped, 0.257 s
+  - parsesProgrammesAliasesAndTimezones (0.011 s) [ok]
+  - parsesGzipXmltv (0.004 s) [ok]
+  - parsesLargeGuideEfficiently (0.239 s) [ok]
+  - formattingHelpersWork (0.003 s) [ok]
+  [stdout] BENCH xmltv_6000_programmes_ms=232
+
+com.superiptv.app.XtreamParserTest: 5 tests, 0 failures, 0 errors, 0 skipped, 0.029 s
+  - parsesAuthAndRejectsInvalidLogin (0.001 s) [ok]
+  - singleObjectParsersMatchArrayParsers (0.001 s) [ok]
+  - parsesVodInfoPatch (0.003 s) [ok]
+  - parsesSeriesAndEpisodes (0.02 s) [ok]
+  - parsesCategoriesAndStreamsIncludingNullFields (0.003 s) [ok]
+
+TOTAL: 31 tests, 0 failures/errors, 2 skipped (29 ejecutados en CI; los 2 de LiveMegaPanelTest se omiten sin variables de entorno)

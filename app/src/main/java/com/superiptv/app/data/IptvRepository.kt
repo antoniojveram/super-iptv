@@ -34,6 +34,7 @@ data class LiveCounts(val total: Int, val favorites: Int, val recent: Int)
 class IptvRepository(private val helper: AppDatabase) {
 
     private val db: SQLiteDatabase get() = helper.writableDatabase
+    private val syncSequence = java.util.concurrent.atomic.AtomicInteger(0)
 
     // ---------------------------------------------------------------- providers
 
@@ -178,100 +179,26 @@ class IptvRepository(private val helper: AppDatabase) {
 
     // ---------------------------------------------------------------- playlist sync
 
-    private fun categoryKey(kind: CategoryKind, remoteId: String) = kind.name + "\u0000" + remoteId
+    /** Opens a streaming writer for one playlist sync. Use it on a single IO coroutine. */
+    fun openPlaylistWriter(providerId: Long, syncId: Long): PlaylistWriter = PlaylistWriter(db, providerId, syncId)
 
     /**
-     * Replaces the whole playlist of a provider in one transaction. Existing rows are updated in
-     * place (so favorites and local IDs survive), new rows inserted and removed rows deleted.
+     * Replaces the whole playlist of a provider using batched transactions. Existing rows are
+     * updated in place (favorites and local IDs survive), new rows inserted and removed rows
+     * deleted at the end. For very large playlists callers should use [openPlaylistWriter]
+     * directly so they can stream entries and publish progress.
      */
     suspend fun replacePlaylist(providerId: Long, playlist: ParsedPlaylist): Int = withContext(Dispatchers.IO) {
-        val database = db
-        database.beginTransaction()
-        val insertMediaStmt = database.compileStatement(INSERT_MEDIA_SQL)
-        val updateMediaStmt = database.compileStatement(UPDATE_MEDIA_SQL)
-        val insertCatStmt = database.compileStatement(
-            "INSERT INTO categories(provider_id, kind, remote_id, name, sort_order, hidden, sync_token) VALUES(?,?,?,?,?,0,1)"
-        )
-        val updateCatStmt = database.compileStatement(
-            "UPDATE categories SET name = ?, sort_order = ?, sync_token = 1 WHERE id = ?"
-        )
+        val syncId = System.currentTimeMillis() * 1000L + (syncSequence.getAndIncrement() % 1000)
+        val writer = PlaylistWriter(db, providerId, syncId)
         try {
-            database.execSQL("UPDATE categories SET sync_token = 0 WHERE provider_id = ?", arrayOf(providerId))
-            database.execSQL("UPDATE media SET sync_token = 0 WHERE provider_id = ?", arrayOf(providerId))
-
-            val catIds = HashMap<String, Long>(64)
-            database.rawQuery("SELECT id, kind, remote_id FROM categories WHERE provider_id = ?", arrayOf(providerId.toString())).use { c ->
-                while (c.moveToNext()) catIds[c.getString(1) + "\u0000" + c.getString(2)] = c.getLong(0)
-            }
-            var syntheticOrder = playlist.categories.size + 1000
-
-            fun upsertCategory(kind: CategoryKind, remoteId: String, name: String, sortOrder: Int): Long {
-                val key = categoryKey(kind, remoteId)
-                val existing = catIds[key]
-                if (existing != null) {
-                    updateCatStmt.clearBindings()
-                    updateCatStmt.bindString(1, name)
-                    updateCatStmt.bindLong(2, sortOrder.toLong())
-                    updateCatStmt.bindLong(3, existing)
-                    updateCatStmt.executeUpdateDelete()
-                    return existing
-                }
-                insertCatStmt.clearBindings()
-                insertCatStmt.bindLong(1, providerId)
-                insertCatStmt.bindString(2, kind.name)
-                insertCatStmt.bindString(3, remoteId)
-                insertCatStmt.bindString(4, name)
-                insertCatStmt.bindLong(5, sortOrder.toLong())
-                val id = insertCatStmt.executeInsert()
-                catIds[key] = id
-                return id
-            }
-
-            for (c in playlist.categories) {
-                upsertCategory(c.kind, c.remoteId.ifEmpty { "__other__" }, c.name.ifBlank { "Sin categoría" }, c.sortOrder)
-            }
-
-            fun resolveCategory(m: ParsedMedia): Long {
-                val kind = m.categoryKind
-                val remote = m.categoryRemoteId.ifEmpty { "__other__" }
-                catIds[categoryKey(kind, remote)]?.let { return it }
-                val fallback = when (kind) {
-                    CategoryKind.LIVE -> "Otros canales"
-                    CategoryKind.VOD -> "Otras películas"
-                    CategoryKind.SERIES -> "Otras series"
-                }
-                return upsertCategory(kind, remote, fallback, syntheticOrder++)
-            }
-
-            val mediaIds = HashMap<String, Long>(playlist.media.size * 2)
-            database.rawQuery("SELECT id, kind, remote_id FROM media WHERE provider_id = ?", arrayOf(providerId.toString())).use { c ->
-                while (c.moveToNext()) mediaIds[c.getString(1) + "\u0000" + c.getString(2)] = c.getLong(0)
-            }
-
-            for (m in playlist.media) {
-                val key = m.kind.name + "\u0000" + m.remoteId
-                val existing = mediaIds[key]
-                val categoryId = if (m.kind == MediaKind.EPISODE) 0L else resolveCategory(m)
-                if (existing != null) {
-                    bindUpdateMedia(updateMediaStmt, existing, m, categoryId)
-                    updateMediaStmt.executeUpdateDelete()
-                } else {
-                    bindInsertMedia(insertMediaStmt, providerId, m, categoryId)
-                    mediaIds[key] = insertMediaStmt.executeInsert()
-                }
-            }
-
-            database.execSQL("DELETE FROM media WHERE provider_id = ? AND sync_token = 0", arrayOf(providerId))
-            database.execSQL("DELETE FROM categories WHERE provider_id = ? AND sync_token = 0", arrayOf(providerId))
-            database.setTransactionSuccessful()
-            playlist.media.size
+            writer.addCategories(playlist.categories)
+            for (batch in playlist.media.chunked(500)) writer.writeBatch(batch)
+            writer.finish()
         } finally {
-            database.endTransaction()
-            insertMediaStmt.close()
-            updateMediaStmt.close()
-            insertCatStmt.close()
-            updateCatStmt.close()
+            writer.close()
         }
+        playlist.media.size
     }
 
     /** Inserts/updates the episodes of a series (lazy loaded from get_series_info). */
@@ -511,6 +438,59 @@ class IptvRepository(private val helper: AppDatabase) {
             result
         }
 
+    private fun computeNowNext(list: List<EpgProgram>, now: Long): EpgNowNext {
+        var current: EpgProgram? = null
+        for (p in list) {
+            if (p.start <= now && p.end > now) current = p
+        }
+        val threshold = current?.end ?: now
+        var next: EpgProgram? = null
+        for (p in list) {
+            if (p.start >= threshold && p.start > now) {
+                if (next == null || p.start < next.start) next = p
+            }
+        }
+        return EpgNowNext(current, next)
+    }
+
+    /**
+     * Bounded now/next lookup for a page of channels. Avoids loading EPG rows for the whole
+     * provider (tens of thousands of channels on large panels).
+     */
+    suspend fun getNowNextForEpgIds(
+        providerId: Long,
+        epgIds: Collection<String>,
+        now: Long,
+        windowHours: Int = 8,
+    ): Map<String, EpgNowNext> = withContext(Dispatchers.IO) {
+        val ids = epgIds.asSequence().map { it.trim().uppercase(Locale.ROOT) }.filter { it.isNotEmpty() }.distinct().toList()
+        if (ids.isEmpty()) return@withContext emptyMap()
+        val horizon = now + windowHours * 3600_000L
+        val byId = HashMap<String, ArrayList<EpgProgram>>(ids.size * 2)
+        for (chunk in ids.chunked(300)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = ArrayList<String>(chunk.size + 3)
+            args.add(providerId.toString())
+            args.addAll(chunk)
+            args.add(now.toString())
+            args.add(horizon.toString())
+            db.rawQuery(
+                "SELECT epg_id, start, end, title, desc, category FROM epg WHERE provider_id = ? AND epg_id IN ($placeholders) AND end > ? AND start < ? ORDER BY epg_id, start",
+                args.toTypedArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0)
+                    byId.getOrPut(id) { ArrayList(4) }.add(
+                        EpgProgram(id, c.getLong(1), c.getLong(2), c.getString(3).orEmpty(), c.getString(4).orEmpty(), c.getString(5).orEmpty())
+                    )
+                }
+            }
+        }
+        val result = HashMap<String, EpgNowNext>(byId.size * 2)
+        for ((id, list) in byId) result[id] = computeNowNext(list, now)
+        result
+    }
+
     suspend fun getNowNext(providerId: Long, epgId: String, now: Long): EpgNowNext = withContext(Dispatchers.IO) {
         val key = epgId.trim().uppercase(Locale.ROOT)
         if (key.isEmpty()) return@withContext EpgNowNext()
@@ -547,6 +527,38 @@ class IptvRepository(private val helper: AppDatabase) {
             }
             map
         }
+
+    /** Programmes overlapping the window for a bounded set of EPG ids (chunked IN queries). */
+    suspend fun getProgramsForEpgIds(
+        providerId: Long,
+        epgIds: Collection<String>,
+        windowStart: Long,
+        windowEnd: Long,
+    ): Map<String, List<EpgProgram>> = withContext(Dispatchers.IO) {
+        val ids = epgIds.asSequence().map { it.trim().uppercase(Locale.ROOT) }.filter { it.isNotEmpty() }.distinct().toList()
+        if (ids.isEmpty()) return@withContext emptyMap()
+        val map = HashMap<String, ArrayList<EpgProgram>>(ids.size * 2)
+        for (chunk in ids.chunked(200)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val args = ArrayList<String>(chunk.size + 3)
+            args.add(providerId.toString())
+            args.addAll(chunk)
+            args.add(windowStart.toString())
+            args.add(windowEnd.toString())
+            db.rawQuery(
+                "SELECT epg_id, start, end, title, desc, category FROM epg WHERE provider_id = ? AND epg_id IN ($placeholders) AND end > ? AND start < ? ORDER BY epg_id, start",
+                args.toTypedArray()
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0)
+                    map.getOrPut(id) { ArrayList(6) }.add(
+                        EpgProgram(id, c.getLong(1), c.getLong(2), c.getString(3).orEmpty(), c.getString(4).orEmpty(), c.getString(5).orEmpty())
+                    )
+                }
+            }
+        }
+        map
+    }
 
     // ---------------------------------------------------------------- categories & media queries
 
@@ -593,23 +605,35 @@ class IptvRepository(private val helper: AppDatabase) {
             CategoryKind.VOD -> "MOVIE"
             CategoryKind.SERIES -> "SERIES"
         }
+        val pid = providerId.toString()
+        // Aggregate counts once with the (provider_id, kind, category_id) index. Correlated
+        // subqueries per category scanned the whole media table hundreds of times on 160k+ rows.
+        val counts = HashMap<Long, Int>(64)
+        db.rawQuery(
+            "SELECT category_id, COUNT(*) FROM media WHERE provider_id = ? AND kind = ? GROUP BY category_id",
+            arrayOf(pid, mediaKind)
+        ).use { c ->
+            while (c.moveToNext()) counts[c.getLong(0)] = c.getInt(1)
+        }
+        if (counts.isEmpty()) return@withContext out
         db.rawQuery(
             """
-            SELECT c.id, c.provider_id, c.kind, c.remote_id, c.name, c.sort_order, c.hidden,
-                   (SELECT COUNT(*) FROM media m WHERE m.category_id = c.id AND m.kind = ?)
+            SELECT c.id, c.provider_id, c.kind, c.remote_id, c.name, c.sort_order, c.hidden
             FROM categories c
             WHERE c.provider_id = ? AND c.kind = ? AND c.hidden = 0
-              AND EXISTS (SELECT 1 FROM media m WHERE m.category_id = c.id AND m.kind = ?)
             ORDER BY c.sort_order ASC, c.name COLLATE NOCASE ASC
             """.trimIndent(),
-            arrayOf(mediaKind, providerId.toString(), kind.name, mediaKind)
+            arrayOf(pid, kind.name)
         ).use { c ->
             while (c.moveToNext()) {
+                val id = c.getLong(0)
+                val count = counts[id] ?: 0
+                if (count <= 0) continue
                 out.add(
                     Category(
-                        id = c.getLong(0), providerId = c.getLong(1), kind = CategoryKind.valueOf(c.getString(2)),
+                        id = id, providerId = c.getLong(1), kind = CategoryKind.valueOf(c.getString(2)),
                         remoteId = c.getString(3).orEmpty(), name = c.getString(4).orEmpty(), sortOrder = c.getInt(5),
-                        hidden = c.getInt(6) != 0, count = c.getInt(7),
+                        hidden = c.getInt(6) != 0, count = count,
                     )
                 )
             }
@@ -629,54 +653,73 @@ class IptvRepository(private val helper: AppDatabase) {
 
     /**
      * Live channels for a scope: [SCOPE_ALL] (-1), [SCOPE_FAVORITES] (-2), [SCOPE_RECENT] (-3) or a
-     * positive category id.
+     * positive category id. Optional [limit]/[offset] enable progressive page loading for huge
+     * providers without loading every channel into memory.
      */
-    suspend fun getLiveChannels(providerId: Long, scope: Long = SCOPE_ALL): List<MediaItem> = withContext(Dispatchers.IO) {
-        val out = ArrayList<MediaItem>()
+    suspend fun getLiveChannels(
+        providerId: Long,
+        scope: Long = SCOPE_ALL,
+        limit: Int? = null,
+        offset: Int = 0,
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
+        val out = ArrayList<MediaItem>(limit ?: 64)
         val p = providerId.toString()
-        val sql: String
-        val args: Array<String>
+        var sql: String
+        var args: List<String>
         when {
             scope == SCOPE_FAVORITES -> {
                 sql = "SELECT ${mediaColumns("m")} FROM media m WHERE m.provider_id = ? AND m.kind = 'LIVE' AND m.favorite = 1 ORDER BY m.name COLLATE NOCASE"
-                args = arrayOf(p)
+                args = listOf(p)
             }
             scope == SCOPE_RECENT -> {
                 sql = "SELECT ${mediaColumns("m")} FROM history h JOIN media m ON m.id = h.media_id WHERE h.provider_id = ? AND m.kind = 'LIVE' ORDER BY h.last_watched DESC LIMIT 100"
-                args = arrayOf(p)
+                args = listOf(p)
             }
             scope > 0 -> {
                 sql = "SELECT ${mediaColumns("m")} FROM media m WHERE m.provider_id = ? AND m.kind = 'LIVE' AND m.category_id = ? ORDER BY m.sort_order ASC, m.id ASC"
-                args = arrayOf(p, scope.toString())
+                args = listOf(p, scope.toString())
             }
             else -> {
                 sql = "SELECT ${mediaColumns("m")} FROM media m WHERE m.provider_id = ? AND m.kind = 'LIVE' ORDER BY m.category_id ASC, m.sort_order ASC, m.id ASC"
-                args = arrayOf(p)
+                args = listOf(p)
             }
         }
-        db.rawQuery(sql, args).use { c ->
+        if (limit != null && scope != SCOPE_RECENT) {
+            sql += " LIMIT ? OFFSET ?"
+            args = args + listOf(limit.coerceAtLeast(1).toString(), offset.coerceAtLeast(0).toString())
+        }
+        db.rawQuery(sql, args.toTypedArray()).use { c ->
             while (c.moveToNext()) out.add(c.toMedia())
         }
         out
     }
 
-    suspend fun getCatalogItems(providerId: Long, kind: MediaKind, categoryId: Long?): List<MediaItem> =
-        withContext(Dispatchers.IO) {
-            val out = ArrayList<MediaItem>()
-            val sql: String
-            val args: Array<String>
-            if (categoryId != null && categoryId > 0) {
-                sql = "SELECT ${mediaColumns("m")} FROM media m WHERE m.provider_id = ? AND m.kind = ? AND m.category_id = ? ORDER BY m.sort_order ASC, m.name COLLATE NOCASE"
-                args = arrayOf(providerId.toString(), kind.name, categoryId.toString())
-            } else {
-                sql = "SELECT ${mediaColumns("m")} FROM media m WHERE m.provider_id = ? AND m.kind = ? ORDER BY m.sort_order ASC, m.name COLLATE NOCASE"
-                args = arrayOf(providerId.toString(), kind.name)
-            }
-            db.rawQuery(sql, args).use { c ->
-                while (c.moveToNext()) out.add(c.toMedia())
-            }
-            out
+    suspend fun getCatalogItems(
+        providerId: Long,
+        kind: MediaKind,
+        categoryId: Long?,
+        limit: Int? = null,
+        offset: Int = 0,
+    ): List<MediaItem> = withContext(Dispatchers.IO) {
+        val out = ArrayList<MediaItem>(limit ?: 64)
+        var sql: String
+        var args: List<String>
+        if (categoryId != null && categoryId > 0) {
+            sql = "SELECT ${mediaColumns("m")} FROM media m WHERE m.provider_id = ? AND m.kind = ? AND m.category_id = ? ORDER BY m.sort_order ASC, m.name COLLATE NOCASE"
+            args = listOf(providerId.toString(), kind.name, categoryId.toString())
+        } else {
+            sql = "SELECT ${mediaColumns("m")} FROM media m WHERE m.provider_id = ? AND m.kind = ? ORDER BY m.sort_order ASC, m.name COLLATE NOCASE"
+            args = listOf(providerId.toString(), kind.name)
         }
+        if (limit != null) {
+            sql += " LIMIT ? OFFSET ?"
+            args = args + listOf(limit.coerceAtLeast(1).toString(), offset.coerceAtLeast(0).toString())
+        }
+        db.rawQuery(sql, args.toTypedArray()).use { c ->
+            while (c.moveToNext()) out.add(c.toMedia())
+        }
+        out
+    }
 
     suspend fun getSeriesEpisodes(providerId: Long, seriesRemoteId: String): List<MediaItem> = withContext(Dispatchers.IO) {
         val out = ArrayList<MediaItem>()

@@ -16,13 +16,16 @@ import com.superiptv.app.core.Fmt
 import com.superiptv.app.core.MediaItem
 import com.superiptv.app.core.Provider
 import com.superiptv.app.data.IptvRepository
-import com.superiptv.app.data.RefreshManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Live TV grid: categories, favorites, recent channels, EPG now/next and refresh states. */
+/**
+ * Live TV grid with progressive page loading: only the first [PAGE_SIZE] channels are loaded on
+ * open and more pages are fetched while scrolling. This keeps huge panels (tens of thousands of
+ * channels) responsive and memory-bounded on 1 GB devices.
+ */
 class LiveFragment : Fragment(R.layout.fragment_live) {
 
     private lateinit var grid: RecyclerView
@@ -34,8 +37,11 @@ class LiveFragment : Fragment(R.layout.fragment_live) {
     private var providerId = 0L
     private var selectedCategory = IptvRepository.SCOPE_ALL
     private var loadJob: Job? = null
+    private var pageJob: Job? = null
     private var channels: List<MediaItem> = emptyList()
     private var programs: Map<String, EpgNowNext> = emptyMap()
+    private var hasMore = false
+    private var loadingMore = false
     private var autoFocused = false
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -55,6 +61,15 @@ class LiveFragment : Fragment(R.layout.fragment_live) {
         grid.itemAnimator = null
         grid.setItemViewCacheSize(24)
         grid.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateSpanCount() }
+        grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0 || !hasMore || loadingMore) return
+                val lm = rv.layoutManager as? GridLayoutManager ?: return
+                if (adapter.itemCount > 0 && lm.findLastVisibleItemPosition() >= adapter.itemCount - 16) {
+                    loadNextPage()
+                }
+            }
+        })
 
         categoryAdapter = CategoryAdapter { newId ->
             if (newId != selectedCategory) {
@@ -83,17 +98,21 @@ class LiveFragment : Fragment(R.layout.fragment_live) {
     private fun reloadAll() {
         val pid = AppGraph.activeProviderId.value
         if (pid == 0L) return
-        if (pid != providerId) {
+        val providerChanged = pid != providerId
+        if (providerChanged) {
             providerId = pid
             selectedCategory = IptvRepository.SCOPE_ALL
             autoFocused = false
             channels = emptyList()
             programs = emptyMap()
+            hasMore = false
         }
         loadJob?.cancel()
+        pageJob?.cancel()
+        loadingMore = false
         loadJob = viewLifecycleOwner.lifecycleScope.launch {
-            state.loading("Cargando canales…")
             val pidNow = providerId
+            if (providerChanged || channels.isEmpty()) state.loading("Cargando canales…")
             val provider = withContext(Dispatchers.IO) { AppGraph.repo.getProvider(pidNow) } ?: return@launch
             val cats = withContext(Dispatchers.IO) { AppGraph.repo.getCategoriesWithCounts(pidNow, CategoryKind.LIVE) }
             if (selectedCategory > 0 && cats.none { it.id == selectedCategory }) selectedCategory = IptvRepository.SCOPE_ALL
@@ -106,16 +125,22 @@ class LiveFragment : Fragment(R.layout.fragment_live) {
             if (providerId != pidNow) return@launch
             categoryAdapter.submit(chips, selectedCategory)
 
-            val loadedChannels = withContext(Dispatchers.IO) { AppGraph.repo.getLiveChannels(pidNow, selectedCategory) }
-            val loadedPrograms = withContext(Dispatchers.IO) { AppGraph.repo.getNowNextMap(pidNow, System.currentTimeMillis()) }
+            val firstPage = withContext(Dispatchers.IO) {
+                AppGraph.repo.getLiveChannels(pidNow, selectedCategory, limit = PAGE_SIZE, offset = 0)
+            }
+            val pagePrograms = withContext(Dispatchers.IO) {
+                AppGraph.repo.getNowNextForEpgIds(pidNow, epgIdsOf(firstPage), System.currentTimeMillis())
+            }
             if (providerId != pidNow) return@launch
-            channels = loadedChannels
-            programs = loadedPrograms
-            adapter.submit(loadedChannels, loadedPrograms)
-            if (loadedChannels.isEmpty()) {
+            channels = firstPage
+            programs = pagePrograms
+            hasMore = firstPage.size == PAGE_SIZE
+            adapter.submit(firstPage, pagePrograms)
+            if (firstPage.isEmpty()) {
                 showEmptyForProvider(provider)
             } else {
                 state.hide()
+                grid.scrollToPosition(0)
                 autoFocusFirst()
             }
         }
@@ -125,17 +150,24 @@ class LiveFragment : Fragment(R.layout.fragment_live) {
         val pid = providerId
         if (pid == 0L) return
         loadJob?.cancel()
+        pageJob?.cancel()
+        loadingMore = false
         loadJob = viewLifecycleOwner.lifecycleScope.launch {
             if (showLoading) state.loading("Cargando canales…")
-            val loadedChannels = withContext(Dispatchers.IO) { AppGraph.repo.getLiveChannels(pid, selectedCategory) }
-            val loadedPrograms = withContext(Dispatchers.IO) { AppGraph.repo.getNowNextMap(pid, System.currentTimeMillis()) }
+            val firstPage = withContext(Dispatchers.IO) {
+                AppGraph.repo.getLiveChannels(pid, selectedCategory, limit = PAGE_SIZE, offset = 0)
+            }
+            val pagePrograms = withContext(Dispatchers.IO) {
+                AppGraph.repo.getNowNextForEpgIds(pid, epgIdsOf(firstPage), System.currentTimeMillis())
+            }
             if (providerId != pid) return@launch
-            channels = loadedChannels
-            programs = loadedPrograms
-            adapter.submit(loadedChannels, loadedPrograms)
-            if (loadedChannels.isEmpty()) {
+            channels = firstPage
+            programs = pagePrograms
+            hasMore = firstPage.size == PAGE_SIZE
+            adapter.submit(firstPage, pagePrograms)
+            if (firstPage.isEmpty()) {
                 val provider = withContext(Dispatchers.IO) { AppGraph.repo.getProvider(pid) }
-                showEmptyForProvider(provider, categoryScope = true)
+                if (providerId == pid) showEmptyForProvider(provider, categoryScope = true)
             } else {
                 state.hide()
                 grid.scrollToPosition(0)
@@ -143,13 +175,51 @@ class LiveFragment : Fragment(R.layout.fragment_live) {
         }
     }
 
+    private fun loadNextPage() {
+        if (loadingMore || !hasMore) return
+        val pid = providerId
+        val scope = selectedCategory
+        if (pid == 0L) return
+        loadingMore = true
+        val offset = channels.size
+        pageJob = viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val page = withContext(Dispatchers.IO) {
+                    AppGraph.repo.getLiveChannels(pid, scope, limit = PAGE_SIZE, offset = offset)
+                }
+                if (providerId != pid || selectedCategory != scope) return@launch
+                if (page.isEmpty()) {
+                    hasMore = false
+                    return@launch
+                }
+                val newPrograms = withContext(Dispatchers.IO) {
+                    AppGraph.repo.getNowNextForEpgIds(pid, epgIdsOf(page), System.currentTimeMillis())
+                }
+                if (providerId != pid || selectedCategory != scope) return@launch
+                channels = channels + page
+                programs = programs + newPrograms
+                adapter.append(page, programs)
+                hasMore = page.size == PAGE_SIZE
+            } finally {
+                loadingMore = false
+            }
+        }
+    }
+
+    private fun epgIdsOf(items: List<MediaItem>): List<String> =
+        items.mapNotNull { it.epgId.takeIf(String::isNotEmpty) }
+
     private suspend fun refreshProgramsTick() {
         val pid = providerId
         if (pid == 0L) return
-        val map = withContext(Dispatchers.IO) { AppGraph.repo.getNowNextMap(pid, System.currentTimeMillis()) }
+        val ids = epgIdsOf(channels)
+        if (ids.isEmpty()) return
+        val map = withContext(Dispatchers.IO) {
+            AppGraph.repo.getNowNextForEpgIds(pid, ids, System.currentTimeMillis())
+        }
         if (providerId == pid) {
-            programs = map
-            adapter.updatePrograms(map)
+            programs = programs + map
+            adapter.updatePrograms(programs)
         }
     }
 
@@ -214,8 +284,13 @@ class LiveFragment : Fragment(R.layout.fragment_live) {
             if (selectedCategory == IptvRepository.SCOPE_FAVORITES) {
                 reloadAll()
             } else {
+                channels = channels.map { if (it.id == item.id) it.copy(favorite = newFav) else it }
                 adapter.updateFavorite(item.id, newFav)
             }
         }
+    }
+
+    companion object {
+        private const val PAGE_SIZE = 120
     }
 }

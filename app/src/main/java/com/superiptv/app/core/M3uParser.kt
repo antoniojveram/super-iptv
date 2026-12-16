@@ -9,7 +9,10 @@ import java.util.Locale
  *
  * Supports: #EXTM3U header attributes (url-tvg / x-tvg-url), #EXTINF attributes with quoted values
  * (including commas), #EXTGRP, #EXTVLCOPT (user-agent / referrer), Kodi-style `url|Header=Value`
- * pipe headers and detection of VOD entries (movie files) inside the playlist.
+ * pipe headers and classification of live, movie and series-episode entries by URL path.
+ *
+ * [parseStreaming] hands each entry to a callback as soon as it is parsed, keeping memory flat
+ * even for multi-hundred-MB playlists with millions of entries.
  */
 class M3uParser {
 
@@ -21,16 +24,47 @@ class M3uParser {
         var referrer: String = ""
     }
 
+    /** In-memory convenience API (kept for tests and small playlists). */
     fun parse(reader: BufferedReader): ParsedPlaylist {
         val categories = LinkedHashMap<String, ParsedCategory>()
         val media = ArrayList<ParsedMedia>(512)
-        val occurrences = HashMap<String, Int>()
+        var epgUrl = ""
+        parseStreaming(
+            reader = reader,
+            onEntry = { m ->
+                media.add(m)
+                val group = m.categoryRemoteId.ifEmpty { "Sin categoría" }
+                val key = m.categoryKind.name + "\u0000" + group
+                if (key !in categories) {
+                    categories[key] = ParsedCategory(
+                        kind = m.categoryKind,
+                        remoteId = group,
+                        name = group,
+                        sortOrder = categories.size,
+                    )
+                }
+            },
+            onEpgUrl = { epgUrl = it },
+        )
+        return ParsedPlaylist(categories.values.toList(), media, epgUrl)
+    }
+
+    /**
+     * Parses [reader] without retaining entries. Returns the number of entries emitted.
+     * [onEpgUrl] is called once if the #EXTM3U header advertises url-tvg / x-tvg-url.
+     */
+    fun parseStreaming(
+        reader: BufferedReader,
+        onEntry: (ParsedMedia) -> Unit,
+        onEpgUrl: (String) -> Unit = {},
+    ): Int {
         val pending = Pending()
+        val occurrences = HashMap<String, Int>()
         var hasPending = false
         var headerChecked = false
-        var epgUrl = ""
         var nextGroup: String? = null
         var liveSeq = 0
+        var entryIndex = 0
         var lineNo = 0
 
         while (true) {
@@ -44,9 +78,10 @@ class M3uParser {
                 headerChecked = true
                 if (line.startsWith("#EXTM3U", ignoreCase = true)) {
                     val attrs = parseAttributes(line.substring(7))
-                    epgUrl = (attrs["url-tvg"] ?: attrs["x-tvg-url"] ?: attrs["tvg-url"] ?: "")
+                    val epgUrl = (attrs["url-tvg"] ?: attrs["x-tvg-url"] ?: attrs["tvg-url"] ?: "")
                         .substringBefore(',')
                         .trim()
+                    if (epgUrl.isNotEmpty()) onEpgUrl(epgUrl)
                     continue
                 }
             }
@@ -76,15 +111,15 @@ class M3uParser {
                         }
                     }
                 }
-                line.startsWith("#") -> Unit // other directives (#KODIPROP, #PLAYLIST, comments, HLS tags)
+                line.startsWith("#") -> Unit // directives (#KODIPROP, #PLAYLIST, comments, HLS tags)
                 else -> {
                     val (url, pipeHeaders) = splitPipeHeaders(line)
                     if (url.isBlank()) {
                         hasPending = false
                         continue
                     }
-                    val isMovie = isMovieUrl(url)
-                    val kind = if (isMovie) MediaKind.MOVIE else MediaKind.LIVE
+                    val kind = classifyUrl(url)
+                    val categoryKind = CategoryKind.fromMedia(kind)
                     val attrs = if (hasPending) pending.attrs else emptyMap()
                     var name = if (hasPending) pending.title else ""
                     if (name.isBlank()) name = (attrs["tvg-name"] ?: "").trim()
@@ -93,19 +128,10 @@ class M3uParser {
                     val groupRaw = (pending.overrideGroup ?: attrs["group-title"] ?: nextGroup ?: "").trim()
                     nextGroup = null
                     val group = groupRaw.ifEmpty { "Sin categoría" }
-                    val categoryKind = if (isMovie) CategoryKind.VOD else CategoryKind.LIVE
-                    val catKey = "${categoryKind.name}\u0000$group"
-                    if (catKey !in categories) {
-                        categories[catKey] = ParsedCategory(
-                            kind = categoryKind,
-                            remoteId = group,
-                            name = group,
-                            sortOrder = categories.size,
-                        )
-                    }
-                    val rawTvgId = (attrs["tvg-id"] ?: "").trim()
+
                     // Prefer the XMLTV id as stable identity so channels keep favorites if their
                     // display name gains/loses suffixes such as "HD". Fall back to the name.
+                    val rawTvgId = (attrs["tvg-id"] ?: "").trim()
                     val identity = rawTvgId.lowercase(Locale.ROOT).ifEmpty { name.lowercase(Locale.ROOT) }
                     val occurrenceKey = "${kind.name}\u0000$group\u0000$identity"
                     val occurrence = occurrences.getOrDefault(occurrenceKey, 0)
@@ -121,23 +147,22 @@ class M3uParser {
                         liveSeq++
                         if (chno != null && chno > 0) chno else liveSeq
                     } else 0
-                    media.add(
-                        ParsedMedia(
-                            kind = kind,
-                            remoteId = remoteId,
-                            categoryKind = categoryKind,
-                            categoryRemoteId = group,
-                            name = name,
-                            logo = logo,
-                            epgId = epgId,
-                            streamExt = ext,
-                            streamUrl = url,
-                            userAgent = ua,
-                            referrer = ref,
-                            sortOrder = media.size,
-                            channelNumber = channelNumber,
-                        )
+                    val entry = ParsedMedia(
+                        kind = kind,
+                        remoteId = remoteId,
+                        categoryKind = categoryKind,
+                        categoryRemoteId = group,
+                        name = name.take(300),
+                        logo = logo,
+                        epgId = epgId,
+                        streamExt = ext,
+                        streamUrl = url,
+                        userAgent = ua,
+                        referrer = ref,
+                        sortOrder = entryIndex++,
+                        channelNumber = channelNumber,
                     )
+                    onEntry(entry)
                     hasPending = false
                     pending.title = ""
                     pending.attrs = emptyMap()
@@ -147,7 +172,7 @@ class M3uParser {
                 }
             }
         }
-        return ParsedPlaylist(categories.values.toList(), media, epgUrl)
+        return entryIndex
     }
 
     private fun parseExtInf(content: String, out: Pending) {
@@ -163,13 +188,11 @@ class M3uParser {
         }
         val head = if (commaIdx >= 0) content.substring(0, commaIdx) else content
         val title = if (commaIdx >= 0) content.substring(commaIdx + 1).trim() else ""
-        // Skip duration token (e.g. -1 or 123.5)
         var idx = 0
         while (idx < head.length && !head[idx].isWhitespace()) idx++
         val attrsPart = if (idx < head.length) head.substring(idx) else ""
-        val attrs = parseAttributes(attrsPart)
         out.title = title
-        out.attrs = attrs
+        out.attrs = parseAttributes(attrsPart)
     }
 
     companion object {
@@ -198,6 +221,19 @@ class M3uParser {
         }
 
         private fun isMovieUrl(url: String): Boolean = extensionOf(url) in vodExts
+
+        /**
+         * Classifies a playlist entry:
+         *  - `/series/` paths are series episodes (not movies, even if the URL ends in .mp4/.mkv)
+         *  - `/movie/` paths or VOD file extensions are movies
+         *  - everything else is a live channel
+         */
+        fun classifyUrl(url: String): MediaKind {
+            val path = url.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+            if (path.contains("/series/")) return MediaKind.EPISODE
+            if (path.contains("/movie/") || isMovieUrl(url)) return MediaKind.MOVIE
+            return MediaKind.LIVE
+        }
 
         private fun fileNameFromUrl(url: String): String {
             val path = url.substringBefore('?').substringBefore('#')

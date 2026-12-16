@@ -125,9 +125,26 @@ class GuideFragment : Fragment(R.layout.fragment_guide) {
     }
 
     private suspend fun loadRows(pid: Long, provider: com.superiptv.app.core.Provider, showLoading: Boolean) {
-        val channels = withContext(Dispatchers.IO) { AppGraph.repo.getLiveChannels(pid, selectedCategory) }
-        val programsByEpg = withContext(Dispatchers.IO) { AppGraph.repo.getProgramsInWindow(pid, windowStart, windowEnd) }
+        // The guide is a visual timeline: rendering tens of thousands of channels is neither useful
+        // nor viable on low-RAM devices, so it loads at most GUIDE_MAX_CHANNELS rows and only the
+        // EPG for those channels. Category chips let the user narrow the list.
+        val channels = withContext(Dispatchers.IO) {
+            AppGraph.repo.getLiveChannels(pid, selectedCategory, limit = GUIDE_MAX_CHANNELS)
+        }
+        val programsByEpg = withContext(Dispatchers.IO) {
+            AppGraph.repo.getProgramsForEpgIds(
+                pid,
+                channels.mapNotNull { it.epgId.takeIf(String::isNotEmpty) },
+                windowStart,
+                windowEnd,
+            )
+        }
         if (providerId != pid) return
+        guideDate.text = if (channels.size >= GUIDE_MAX_CHANNELS) {
+            "Guía EPG · 18 h · primeros ${channels.size} canales"
+        } else {
+            "Guía EPG · 18 h"
+        }
         rows = channels.map { ch ->
             val list = if (ch.epgId.isNotEmpty()) programsByEpg[ch.epgId.uppercase()] else null
             EpgGuideView.GuideRow(ch, list ?: emptyList())
@@ -226,5 +243,9 @@ class GuideFragment : Fragment(R.layout.fragment_guide) {
                 .putExtra(PlayerActivity.EXTRA_MEDIA_ID, channel.id)
                 .putExtra(PlayerActivity.EXTRA_QUEUE_SCOPE, queueScope)
         )
+    }
+
+    companion object {
+        private const val GUIDE_MAX_CHANNELS = 300
     }
 }

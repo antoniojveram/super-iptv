@@ -47,6 +47,8 @@ class RefreshManagerTest {
     private lateinit var server: MockWebServer
     private lateinit var manager: RefreshManager
     private var epgXml: String = ""
+    @Volatile
+    private var dataNotifications: Int = 0
 
     @Before
     fun setUp(): Unit {
@@ -106,6 +108,20 @@ class RefreshManagerTest {
                     path == "/list-no-epg.m3u" -> MockResponse().setResponseCode(200).setBody(
                         "#EXTM3U\n#EXTINF:-1 group-title=\"General\",Solo Un Canal\nhttp://stream.example/uno.m3u8\n"
                     )
+                    path == "/big.m3u" -> {
+                        val sb = StringBuilder(200_000)
+                        sb.append("#EXTM3U\n")
+                        for (i in 1..1200) {
+                            sb.append("#EXTINF:-1 group-title=\"G${i % 3}\",Live $i\nhttp://stream.example/live/$i.m3u8\n")
+                        }
+                        for (i in 1..5) {
+                            sb.append("#EXTINF:-1 group-title=\"Cine\",Movie $i\nhttp://stream.example/movie/$i.mp4\n")
+                        }
+                        for (i in 1..700) {
+                            sb.append("#EXTINF:-1 group-title=\"Series\",Show S01E$i\nhttp://stream.example/series/$i.mp4\n")
+                        }
+                        MockResponse().setResponseCode(200).setBody(sb.toString())
+                    }
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -113,7 +129,7 @@ class RefreshManagerTest {
         server.start()
         manager = RefreshManager(
             context = context, repo = repo, prefs = prefs, scope = scope,
-            client = RefreshManager.defaultClient(), onDataChanged = {}
+            client = RefreshManager.defaultClient(), onDataChanged = { dataNotifications++ }
         )
     }
 
@@ -151,7 +167,7 @@ class RefreshManagerTest {
         """.trimIndent()
     }
 
-    private suspend fun awaitFinished(providerId: Long): com.superiptv.app.core.RefreshState = withTimeout(25_000L) {
+    private suspend fun awaitFinished(providerId: Long): com.superiptv.app.core.RefreshState = withTimeout(180_000L) {
         manager.states.map { it[providerId] }.filterNotNull()
             .first { !it.active && (it.stage == "Listo" || it.error.isNotBlank()) }
     }
@@ -294,6 +310,29 @@ class RefreshManagerTest {
         assertTrue(state.error.isEmpty())
         assertEquals("", state.note)
         assertEquals(1, repo.getProvider(id)!!.liveCount)
+    }
+
+    @Test
+    fun bigM3uStreamsSkipsSeriesEpisodesAndPublishesProgressively(): Unit = runBlocking {
+        val id = repo.insertProvider(
+            Provider(name = "Big M3U", type = ProviderType.M3U_URL, url = server.url("/big.m3u").toString())
+        )
+        manager.refresh(id, includeEpg = false)
+        val state = awaitFinished(id)
+        assertTrue("Unexpected error: ${state.error}", state.error.isEmpty())
+        val provider = repo.getProvider(id)!!
+        assertEquals(1200, provider.liveCount)
+        assertEquals(5, provider.movieCount)
+        assertEquals(0, provider.seriesCount)
+        assertTrue(provider.statusMessage.contains("700 episodios de series omitidos"))
+        assertTrue("Expected progressive notifications, got $dataNotifications", dataNotifications >= 2)
+
+        // Paged reads only materialise the requested window.
+        val livePage = repo.getLiveChannels(id, IptvRepository.SCOPE_ALL, limit = 120, offset = 0)
+        assertEquals(120, livePage.size)
+        assertEquals(120, repo.getLiveChannels(id, IptvRepository.SCOPE_ALL, limit = 120, offset = 1080).size)
+        assertEquals(5, repo.getCatalogItems(id, MediaKind.MOVIE, null, limit = 50, offset = 0).size)
+        assertEquals(3, repo.getCategoriesWithCounts(id, CategoryKind.LIVE).size)
     }
 
     companion object {

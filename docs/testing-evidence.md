@@ -1,26 +1,53 @@
-# Evidencia de pruebas — Super IPTV 1.0.0
+# Evidencia de pruebas — Super IPTV 1.1.0
 
-Fecha de ejecución: 16/12/2026. Entorno: Linux x86_64, OpenJDK 17.0.21.1, Gradle 8.13, AGP 8.13.2, Kotlin 2.2.20, Android SDK Platform 36, Build-Tools 35.0.0. Emulador Android 14 (API 34) `aosp_atd` x86_64 **sin KVM (TCG por software)**: sus tiempos absolutos no representan a un dispositivo real.
+Fecha de ejecución: 16–17/12/2026 (UTC). Entorno: Linux x86_64, OpenJDK 17.0.21.1, Gradle 8.13, AGP 8.13.2, Kotlin 2.2.20, Android SDK Platform 36, Build-Tools 35.0.0. Emulador Android 14 (API 34) `aosp_atd` x86_64 **sin KVM (TCG por software)**: sus tiempos absolutos no representan a un dispositivo real.
 
-Los logs completos están en `docs/evidence/`.
+Los logs completos están en `docs/evidence/`; la evidencia específica de paneles masivos está en [`mega-panel-integration.txt`](evidence/mega-panel-integration.txt).
 
-## 1. Tests JVM — 20/20
+## 1. Tests JVM — 29/29 (+2 de integración opcional)
 
 Comando: `./gradlew testDebugUnitTest` (resumen en `docs/evidence/unit-tests-summary.txt`).
 
 | Clase | Tests | Resultado | Notas |
 |---|---|---|---|
-| `M3uParserTest` | 5 | ✅ | 8.000 canales parseados en **303 ms** (`BENCH m3u_8000_channels_ms=303`) |
-| `XtreamParserTest` | 4 | ✅ | auth, categorías, live/VOD/series, episodios, `get_vod_info` |
-| `XmltvParserTest` | 4 | ✅ | 6.000 programas parseados en **272 ms** (`BENCH xmltv_6000_programmes_ms=272`), gzip, alias, husos |
+| `JsonArrayStreamTest` | 5 | ✅ | Streaming de arrays JSON anidados/escapes/BOM/errores; 20.000 objetos en **227 ms** |
+| `M3uParserTest` | 7 | ✅ | 8.000 canales en **186 ms**, streaming incremental, clasificación LIVE/MOVIE/EPISODE (`/series/`), IDs estables |
+| `XtreamParserTest` | 5 | ✅ | auth, categorías, live/VOD/series, episodios, `get_vod_info`, parsers de objeto individual |
+| `XmltvParserTest` | 4 | ✅ | 6.000 programas en **232 ms**, gzip, alias, husos horarios |
 | `UrlUtilsTest` | 5 | ✅ | normalización, codificación, fallback `.m3u8`→`.ts` |
 | `RobolectricUiSmokeTest` | 1 | ✅ | 10 capturas reales de móvil en `docs/screenshots/01..10` |
 | `RobolectricTvSmokeTest` | 1 | ✅ | 5 capturas reales de TV en `docs/screenshots/11..15` |
-| **Total** | **20** | **20/20** | 0 fallos, 0 errores, 0 omitidos |
+| `RobolectricPagingTest` | 1 | ✅ | 2.600 canales + 1.500 películas: Live 120→240 al hacer scroll, Catálogo 100→200, guía limitada a 300 filas |
+| **Total ejecutado en CI** | **29** | **29/29** | 26 unitarios + 3 Robolectric UI; 0 fallos |
+| `LiveMegaPanelTest` (opt-in) | 2 | ✅ con variables de entorno | Se omite si no se definen `SUPERIPTV_LIVE_*`; contra el panel real MEGAOTT y el M3U completo de 372 MiB |
 
-Las capturas se generan con `@GraphicsMode(NATIVE)` dibujando el `decorView` real de cada Activity. Las imágenes remotas (logos/pósters) se cargan del backend demo local si está arrancado; si no, se usa el fallback de iniciales.
+### Integración real MEGAOTT (`LiveMegaPanelTest`)
 
-## 2. Tests instrumentados en Android 14 (API 34) — 12/12
+Comandos:
+
+```bash
+SUPERIPTV_LIVE_XTREAM_URL=... SUPERIPTV_LIVE_USER=... SUPERIPTV_LIVE_PASS=... \
+  ./gradlew testDebugUnitTest --tests 'com.superiptv.app.LiveMegaPanelTest.xtreamMegaPanelImportsProgressively'
+
+SUPERIPTV_LIVE_M3U_FILE=/tmp/panel/m3u.m3u \
+  ./gradlew testDebugUnitTest --tests 'com.superiptv.app.LiveMegaPanelTest.m3uMegaPlaylistImportsProgressively'
+```
+
+Resultados (JVM, SQLite nativo, red real para Xtream; archivo M3U completo descargado del panel):
+
+```text
+MEGA_XTREAM elapsed_ms=13789 first_data_ms=3210 notifications=3 live=28949 movies=164424 series=66133 db_bytes=88408064 state_note=Guía EPG omitida automáticamente por el tamaño del catálogo error=
+MEGA_BENCH pages live_page_ms=18 movie_page_ms=51 epg_page_ms=8
+
+MEGA_M3U elapsed_ms=20541 first_data_ms=448 notifications=4 live=28965 movies=164425 series=0 db_bytes=63885312 status=28965 canales · 164425 películas · 1.290.531 episodios de series omitidos en M3U (usa Xtream para series) · Guía EPG omitida automáticamente por el tamaño del catálogo error=
+MEGA_BENCH pages live_page_ms=43 movie_page_ms=83 epg_page_ms=8 vod_categories_ms=49 vod_categories=177 live_categories=452
+```
+
+- **Antes (1.0.0):** el M3U fallaba con `OutOfMemoryError` con 512 MB de heap; el VOD de Xtream necesitaba ~405 MB solo para 164.424 películas y fallaba con 192 MB (heap de una TV de 1 GB).
+- **Ahora (1.1.0):** importación en streaming con memoria plana; directos disponibles en **3,2 s** (Xtream) / **0,45 s** (M3U); importación completa en **13,8 s** / **20,5 s**; primeras páginas en 18–83 ms; consulta de 177 categorías VOD sobre 164.425 películas en **49 ms** (antes 6,1 s con subconsultas correlacionadas).
+- El panel MEGAOTT empezó a reiniciar conexiones hacia la IP de pruebas tras varias descargas intensivas; las ejecuciones anteriores quedaron registradas en `docs/evidence/mega-panel-integration.txt`.
+
+## 2. Tests instrumentados en Android 14 (API 34) — 15/15 (14/14 + Player 1/1)
 
 Instalación y ejecución:
 
@@ -34,44 +61,32 @@ adb shell am instrument -w -r -e class com.superiptv.app.PlayerInstrumentationTe
   com.superiptv.app.debug.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-### 2.1 `RepositoryTest` + `RefreshManagerTest` — `OK (11 tests)`, 24,9 s
+Log: `docs/evidence/instrumentation-repository-refresh.log`, `docs/evidence/instrumentation-player.log`.
 
-Log: `docs/evidence/instrumentation-repository-refresh.log`.
+- **`RepositoryTest` (7/7)**
+  - CRUD, cifrado de contraseña y conservación al editar.
+  - Refresco M3U conservando IDs/favoritos/categorías (incluidas categorías VOD).
+  - Xtream + episodios + búsqueda con `%` escapado + historial + categoría sintética.
+  - Importación EPG con alias/gzip/now-next/rollback.
+  - Borrado en cascada.
+  - **Nuevo:** `PlaylistWriter` progresivo: sync interrumpido conserva la lista anterior y lo ya importado; el sync final elimina obsoletos y mantiene IDs/favoritos.
+  - **Nuevo:** consultas paginadas (`limit`/`offset`) de 350 canales y 250 películas + `getNowNextForEpgIds` / `getProgramsForEpgIds` acotadas a los canales solicitados.
+- **`RefreshManagerTest` (7/7)**
+  - Flujo Xtream completo contra `MockWebServer` (live/VOD/series/EPG/`get_vod_info`/`get_series_info`).
+  - Credenciales incorrectas, M3U URL con EPG descubierta, archivo M3U local, HTTP 404, M3U sin EPG.
+  - **Nuevo:** M3U grande (1.200 directos + 5 películas + 700 episodios `/series/`): streaming por lotes, 1.200 canales + 5 películas, 700 episodios omitidos, ≥2 notificaciones progresivas y lectura paginada.
+- **`PlayerInstrumentationTest` (1/1)**
+  - Contra el backend demo por HTTP real; ExoPlayer alcanza `STATE_READY` en **La 1** (HLS) y en **La 2** (`.m3u8` 404 → fallback `.ts`).
 
-- **`RepositoryTest` (5/5)**
-  - `providerCrudEncryptsPasswordAndPreservesItWhenEditing`: contraseña cifrada `v1:…` en SQLite, descifrado correcto y conservación al editar sin escribir nueva contraseña.
-  - `m3uPlaylistRefreshPreservesFavoritesAndIds`: refresco con IDs locales y favoritos intactos, canal eliminado y categorías VOD actualizadas; incluye comprobación de categorías VOD (`Cine · 1`).
-  - `xtreamParsingAndEpisodesSearchAndHistory`: VOD, serie, episodios con IDs y progreso preservados, búsqueda con `%` escapado (`Matrix 100%`), categoría sintética “Otras series”, recientes.
-  - `epgImportMatchesAliasesComputesNowNextAndRollsBackOnError`: import gzip, alias `La 2 HD`→`LA2.ES`, now/next, ventana de programas, rollback ante XML inválido.
-  - `deletingProviderCascadesEverything`: borrado en cascada de medios, EPG e historial.
-- **`RefreshManagerTest` (6/6)**
-  - `xtreamRefreshLoadsLiveVodSeriesAndEpg`: contra `MockWebServer` real; auth, 2 directos, 1 película, 1 serie, EPG (3 programas), `get_vod_info`, `get_series_info`, caducidad/conexiones, formato `m3u8`.
-  - `wrongCredentialsSurfaceClearErrorAndKeepProvider`
-  - `m3uUrlDiscoversHeaderEpgAndImportsIt`: detecta `url-tvg`, importa EPG, 2 directos + 1 película y categoría VOD `Cine`.
-  - `localM3uFileRefreshesWithoutEpg`
-  - `missingHttpResourceReturnsHttp404Error`
-  - `m3uWithoutEpgCompletesWithoutNote`
+## 3. Release APK 1.1.0
 
-### 2.2 `PlayerInstrumentationTest` — `OK (1 test)`, 210,0 s (TCG)
-
-Log: `docs/evidence/instrumentation-player.log`. Extracto de logcat: `docs/evidence/player-logcat-excerpt.txt`. Peticiones reales recibidas por el backend demo: `docs/evidence/player-mock-server-requests.log`.
-
-- Refresco Xtream real contra `http://10.0.2.2:8765` (API + XMLTV).
-- **La 1 (HLS):** ExoPlayer solicitó `/live/demo/demo123/101.m3u8` y los segmentos `c101_000.ts`, `c101_001.ts`, `c101_002.ts`; la actividad alcanzó `contentDescription = "Reproduciendo: La 1"` (logcat: `PLAYER_E2E hls_state=Reproduciendo: La 1`, 12:55:09).
-- **La 2 (fallback TS):** `/live/demo/demo123/102.m3u8` respondió 404 (4 intentos) y la app pasó automáticamente a `/live/demo/demo123/102.ts` (200, 206, 200); alcanzó `"Reproduciendo: La 2"` (logcat: `PLAYER_E2E ts_fallback_state=Reproduciendo: La 2`, 12:56:33).
-- `TestRunner: run finished: 1 tests, 0 failed, 0 ignored`.
-
-> Nota: durante el cierre de la primera `ActivityScenario` (teardown lento bajo TCG), el `SurfaceView` se liberó mientras ExoPlayer aún procesaba un mensaje, provocando `setSurface() is valid only at Executing states; currently at Released state`; la app lo absorbió con su reintento/fallback sin afectar al resultado (el estado READY de La 1 ya se había registrado antes). En hardware real el ciclo de vida del Surface es el estándar de Android.
-
-## 3. Release APK
-
-- `release/SuperIPTV-1.0.0.apk`: **2.826.871 bytes** (fichero), **2.531.118 bytes** (descarga estimada), versión `1.0.0` (1), `minSdk 23`, `targetSdk 36`.
-- Firma: `apksigner verify --verbose` → `Verifies`, v1=true, v2=true. Certificado `CN=Super IPTV` (keystore `release/superiptv-release.jks`, alias `superiptv`; credenciales en `keystore.properties`).
-- Instalada en el emulador API 34: `adb install -r` → `Success`; arranque en frío `am start -W -S` → `Status: ok`, `TotalTime: 8284 ms` (TCG), log `Displayed com.superiptv.app/.ui.MainActivity for user 0: +8s284ms`, sin `FATAL EXCEPTION`; el dump de UI contiene `onboardingXtream` y el onboarding de la app release.
-- Lint: `./gradlew lintDebug` → 0 errores (457 avisos, principalmente textos en español hardcodeados, sugerencias KTX y RTL; no bloquean la build).
+- `release/SuperIPTV-1.1.0.apk`: **2.836.347 bytes**, `versionCode 2`, `versionName 1.1.0`, `minSdk 23`, `targetSdk 36`.
+- Firma: `apksigner verify --verbose` → `Verifies`, v1 + v2 (keystore local `release/superiptv-release.jks`, no incluido en Git).
+- Lint: 0 errores; 460 avisos (textos en español hardcodeados, KTX, RTL).
+- GitHub Actions `CI / Build & test` en `main`: **success**; CodeQL configurado y en verde.
 
 ## 4. Limitaciones de la verificación
 
-- No se dispone de acceso físico a la Haier H32K702FG ni a un Xiaomi TV Box desde este entorno; no se han medido FPS, temperatura ni consumo de RAM en esos equipos.
-- El emulador se ejecutó con emulación por software (sin KVM) porque el usuario del entorno no pertenece al grupo `kvm`; los tiempos de arranque/transición son órdenes de magnitud peores que en hardware real.
-- La pantalla del emulador ATD no produce capturas (`screencap` devuelve negro), por lo que la verificación visual se hizo con el render nativo de Robolectric y la funcional de UI con `uiautomator`.
+- No se dispone de acceso físico a la Haier H32K702FG ni a un Xiaomi TV Box; las métricas de MEGAOTT son de JVM + SQLite nativo y las instrumentadas de un emulador sin KVM (TCG), cuyos tiempos de arranque no representan hardware real.
+- El panel MEGAOTT dejó de aceptar conexiones desde la IP de pruebas tras las descargas masivas; la integración M3U puede repetirse con el archivo descargado.
+- La pantalla del emulador ATD no produce capturas (`screencap` devuelve negro), por lo que la verificación visual se hizo con el render nativo de Robolectric y la funcional con `uiautomator`/tests.
