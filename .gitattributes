@@ -1,0 +1,17 @@
+# Normaliza finales de línea y evita diffs binarios innecesarios
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.apk binary
+*.jar binary
+*.jks binary
+*.keystore binary
+
+# Archivos generados que nunca deben entrar al repositorio
+local.properties -text
+keystore.properties -text

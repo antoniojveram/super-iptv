@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "🔒 Reportar una vulnerabilidad (privado)"
+    url: https://github.com/antoniojveram/super-iptv/security/advisories/new
+    about: "No publiques vulnerabilidades ni credenciales en issues públicos. Usa el aviso privado de seguridad."
+  - name: "📖 Documentación y guía de uso"
+    url: https://github.com/antoniojveram/super-iptv#readme
+    about: "Instalación, configuración de listas Xtream/M3U, backend demo y solución de problemas."
+  - name: "💬 Preguntas y comunidad"
+    url: https://github.com/antoniojveram/super-iptv/discussions
+    about: "Para dudas generales, ideas o enseñar tu configuración (nunca publiques credenciales)."

@@ -1,0 +1,67 @@
+name: "✨ Proponer una mejora"
+description: "Ideas de nuevas funciones, rendimiento, accesibilidad o experiencia de usuario"
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Las propuestas son bienvenidas. Super IPTV prioriza **rendimiento en dispositivos de 1 GB de RAM**, **uso con mando a distancia** y **privacidad**. Cuenta cómo encaja tu idea en esos principios.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Comprobaciones previas
+      options:
+        - label: He buscado en los issues y en el roadmap y la idea no está ya propuesta.
+          required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problema o necesidad
+      description: ¿Qué problema intenta resolver?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Solución propuesta
+      description: Describe el comportamiento que te gustaría ver.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativas consideradas (opcional)
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área principal
+      options:
+        - Televisión en directo
+        - Guía EPG
+        - Catálogo / Películas y series
+        - Reproductor
+        - Ajustes / Gestión de listas
+        - Rendimiento / Accesibilidad
+        - Documentación / Desarrollo
+        - Otra
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impacto en rendimiento o experiencia (opcional)
+      description: ¿Añade dependencias?, ¿afecta a RAM/arranque?, ¿es usable con D-pad?
+
+  - type: checkboxes
+    id: collaboration
+    attributes:
+      label: Colaboración
+      options:
+        - label: Me gustaría enviar un pull request para implementarlo (si es aceptado).

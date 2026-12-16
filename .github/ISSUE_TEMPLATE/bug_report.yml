@@ -1,0 +1,105 @@
+name: "🐞 Reportar un error"
+description: "Algo no funciona como debería en Super IPTV"
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por ayudar a mejorar Super IPTV. Antes de continuar:
+        - **No incluyas credenciales reales, listas privadas ni datos personales.**
+        - Para vulnerabilidades de seguridad usa el [aviso privado](https://github.com/antoniojveram/super-iptv/security/advisories/new), no un issue público.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Comprobaciones previas
+      options:
+        - label: He buscado en los issues existentes y no he encontrado este problema.
+          required: true
+        - label: He leído el README y las limitaciones conocidas.
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Versión de Super IPTV
+      placeholder: "1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: Dispositivo y versión de Android
+      placeholder: "Ej.: Haier H32K702FG (Android 14, API 34) · Xiaomi TV Box · Pixel 8"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: source
+    attributes:
+      label: Tipo de lista
+      options:
+        - Xtream Codes
+        - M3U por URL
+        - Archivo M3U local
+        - No aplica
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área afectada
+      options:
+        - Televisión en directo
+        - Guía EPG
+        - Catálogo / Películas y series
+        - Reproductor
+        - Ajustes / Gestión de listas
+        - Instalación / Arranque
+        - Otro
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Descripción del problema
+      description: ¿Qué ocurre y desde cuándo?
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducirlo
+      placeholder: |
+        1. Abrir ...
+        2. Entrar en ...
+        3. Pulsar ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Comportamiento esperado
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs o capturas (opcional)
+      description: "`adb logcat` filtrado por `com.superiptv.app`, capturas o un vídeo corto. Elimina credenciales, URLs privadas y datos personales."
+      render: shell
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacidad
+      options:
+        - label: He revisado el contenido y no incluye credenciales, tokens, URLs privadas ni datos personales.
+          required: true
